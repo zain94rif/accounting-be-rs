@@ -15,8 +15,8 @@ pub struct PaginationParams {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", post(create_journal).get(list_journals))
-        .route("/:id", get(get_journal))
-        .route("/:id/post", post(post_journal))
+        .route("/{id}", get(get_journal))
+        .route("/{id}/post", post(post_journal))
 }
 
 async fn create_journal(

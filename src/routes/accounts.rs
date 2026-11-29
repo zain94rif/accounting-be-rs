@@ -14,7 +14,7 @@ pub struct PaginationParams {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", post(create_account).get(list_accounts))
-        .route("/:id", get(get_account))
+        .route("/{id}", get(get_account))
 }
 
 async fn create_account(
