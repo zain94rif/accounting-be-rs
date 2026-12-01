@@ -18,7 +18,8 @@ async fn main() -> anyhow::Result<()> {
     let pool = db::create_pool().await?;
     db::run_migrations(&pool).await?;
 
-    let app = app::build_app(pool);
+    let frontend = accounting_topcoat_poc::router(pool.clone());
+    let app = app::build_app(pool, frontend);
 
     let addr = "0.0.0.0:3000";
     tracing::info!("listening on {}", addr);

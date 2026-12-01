@@ -1,4 +1,8 @@
-use axum::{response::{IntoResponse, Response}, http::StatusCode, Json};
+use axum::{
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    Json,
+};
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -23,12 +27,20 @@ impl IntoResponse for AppError {
         match &self {
             AppError::Db(err) => {
                 if let Some(db_err) = err.as_database_error() {
-                    // Cek unique violation Postgres (error code 23505)
                     if db_err.code().as_deref() == Some("23505") {
+                        let message = match db_err.constraint() {
+                            Some("accounts_company_id_code_key") => {
+                                "Kode akun sudah terdaftar untuk perusahaan ini."
+                            }
+                            Some("journal_entries_company_id_entry_no_key") => {
+                                "Nomor jurnal sudah terdaftar untuk perusahaan ini."
+                            }
+                            _ => "Data duplikat. Pastikan nilai unik.",
+                        };
                         return (
                             StatusCode::BAD_REQUEST,
                             Json(ErrBody {
-                                error: "Kode unik sudah terdaftar. Silakan gunakan kode lain.".to_string(),
+                                error: message.to_string(),
                             }),
                         )
                             .into_response();
@@ -51,9 +63,7 @@ impl IntoResponse for AppError {
                 .into_response(),
             AppError::BadRequest(msg) => (
                 StatusCode::BAD_REQUEST,
-                Json(ErrBody {
-                    error: msg.clone(),
-                }),
+                Json(ErrBody { error: msg.clone() }),
             )
                 .into_response(),
         }

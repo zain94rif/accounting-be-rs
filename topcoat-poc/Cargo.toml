@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-topcoat = "0.12.1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+topcoat = { version = "0.12.1", features = ["tower"] }
+anyhow = "1"
 sqlx = { version = "0.9", features = ["runtime-tokio", "postgres", "uuid", "chrono"] }
+rust_decimal = { version = "1", features = ["serde"] }
 uuid = { version = "1", features = ["serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
-dotenvy = "0.15"
 
