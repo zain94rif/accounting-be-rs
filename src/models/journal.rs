@@ -1,6 +1,7 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+
 use sqlx::FromRow;
 use uuid::Uuid;
 
@@ -26,17 +27,6 @@ pub struct JournalLine {
     pub description: Option<String>,
     pub debit: Decimal,
     pub credit: Decimal,
-}
-
-#[derive(Deserialize)]
-pub struct CreateJournalReq {
-    pub company_id: Uuid,
-    pub entry_no: String,
-    pub entry_date: NaiveDate,
-    pub memo: Option<String>,
-    pub reference: Option<String>,
-    pub entry_type: Option<String>,
-    pub lines: Vec<CreateJournalLineReq>,
 }
 
 #[derive(Deserialize)]

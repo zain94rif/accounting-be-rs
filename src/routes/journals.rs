@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     routing::{get, post},
     Json, Router,
 };
@@ -7,13 +7,26 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::models::journal::{CreateJournalReq, JournalEntry, JournalLine, UpdateJournalReq};
-use crate::{app::AppState, error::AppError};
+use crate::{
+    app::AppState,
+    auth::AuthUser,
+    error::AppError,
+    models::journal::{CreateJournalLineReq, JournalEntry, JournalLine, UpdateJournalReq},
+};
 
 #[derive(Deserialize)]
 pub struct PaginationParams {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateJournalReq {
+    pub entry_no: String,
+    pub entry_date: chrono::NaiveDate,
+    pub memo: Option<String>,
+    pub reference: Option<String>,
+    pub lines: Vec<CreateJournalLineReq>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -29,42 +42,34 @@ pub fn router() -> Router<AppState> {
 
 async fn create_journal(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Json(req): Json<CreateJournalReq>,
 ) -> Result<Json<JournalEntry>, AppError> {
     validate_journal_lines(&req.lines)?;
-    let entry_type = req.entry_type.as_deref().unwrap_or("general");
-    if entry_type != "general" {
-        return Err(AppError::BadRequest(
-            "Use the cash-flow workflow for cash receipts and payments".to_string(),
-        ));
-    }
 
     let mut tx = st.db.begin().await?;
-    validate_accounts_for_company(&mut tx, req.company_id, &req.lines).await?;
+    validate_accounts_for_company(&mut tx, user.company_id, &req.lines).await?;
 
     let entry = sqlx::query_as::<_, JournalEntry>(
         r#"
         INSERT INTO journal_entries
             (company_id, entry_no, entry_date, memo, status, entry_type, reference)
-        VALUES ($1,$2,$3,$4,'draft',$5,$6)
+        VALUES ($1,$2,$3,$4,'draft','general',$5)
         RETURNING id, company_id, entry_no, entry_date, memo, status,
                   entry_type, reference, reversal_of_id
         "#,
     )
-    .bind(req.company_id)
+    .bind(user.company_id)
     .bind(req.entry_no)
     .bind(req.entry_date)
     .bind(req.memo)
-    .bind(entry_type)
     .bind(req.reference)
     .fetch_one(&mut *tx)
     .await?;
 
-    // Bulk insert menggunakan QueryBuilder
     let mut query_builder = sqlx::QueryBuilder::new(
         "INSERT INTO journal_lines (journal_entry_id, account_id, description, debit, credit) ",
     );
-
     query_builder.push_values(req.lines, |mut b, line| {
         b.push_bind(entry.id)
             .push_bind(line.account_id)
@@ -72,9 +77,7 @@ async fn create_journal(
             .push_bind(line.debit)
             .push_bind(line.credit);
     });
-
-    let query = query_builder.build();
-    query.execute(&mut *tx).await?;
+    query_builder.build().execute(&mut *tx).await?;
 
     tx.commit().await?;
     Ok(Json(entry))
@@ -82,26 +85,22 @@ async fn create_journal(
 
 async fn list_journals(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     axum::extract::Query(params): axum::extract::Query<PaginationParams>,
 ) -> Result<Json<Vec<JournalEntry>>, AppError> {
-    let limit = params.limit.unwrap_or(50);
-    let offset = params.offset.unwrap_or(0);
-    if !(1..=200).contains(&limit) || offset < 0 {
-        return Err(AppError::BadRequest(
-            "limit must be between 1 and 200 and offset cannot be negative".to_string(),
-        ));
-    }
+    let (limit, offset) = pagination(params)?;
 
     let rows = sqlx::query_as::<_, JournalEntry>(
         r#"
         SELECT id, company_id, entry_no, entry_date, memo, status,
                entry_type, reference, reversal_of_id
         FROM journal_entries
-        WHERE deleted_at IS NULL
+        WHERE company_id = $1 AND deleted_at IS NULL
         ORDER BY entry_date DESC, entry_no DESC
-        LIMIT $1 OFFSET $2
+        LIMIT $2 OFFSET $3
         "#,
     )
+    .bind(user.company_id)
     .bind(limit)
     .bind(offset)
     .fetch_all(&st.db)
@@ -112,21 +111,23 @@ async fn list_journals(
 
 async fn get_journal(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let row = sqlx::query_as::<_, JournalEntry>(
+    let entry = sqlx::query_as::<_, JournalEntry>(
         r#"
         SELECT id, company_id, entry_no, entry_date, memo, status,
                entry_type, reference, reversal_of_id
         FROM journal_entries
-        WHERE id = $1 AND deleted_at IS NULL
+        WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL
         "#,
     )
     .bind(id)
+    .bind(user.company_id)
     .fetch_optional(&st.db)
-    .await?;
+    .await?
+    .ok_or(AppError::NotFound)?;
 
-    let entry = row.ok_or(AppError::NotFound)?;
     let lines = sqlx::query_as::<_, JournalLine>(
         r#"
         SELECT jl.id, jl.account_id, a.code AS account_code, a.name AS account_name,
@@ -146,6 +147,7 @@ async fn get_journal(
 
 async fn update_journal(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateJournalReq>,
 ) -> Result<Json<JournalEntry>, AppError> {
@@ -156,7 +158,7 @@ async fn update_journal(
         r#"
         UPDATE journal_entries
         SET entry_no = $2, entry_date = $3, memo = $4, reference = $5
-        WHERE id = $1 AND status = 'draft' AND deleted_at IS NULL
+        WHERE id = $1 AND company_id = $6 AND status = 'draft' AND deleted_at IS NULL
         RETURNING id, company_id, entry_no, entry_date, memo, status,
                   entry_type, reference, reversal_of_id
         "#,
@@ -166,13 +168,14 @@ async fn update_journal(
     .bind(req.entry_date)
     .bind(req.memo)
     .bind(req.reference)
+    .bind(user.company_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::BadRequest(
-        "Only active draft entries can be edited".to_string(),
+        "Only active draft entries in this company can be edited".to_string(),
     ))?;
-    validate_accounts_for_company(&mut tx, entry.company_id, &req.lines).await?;
 
+    validate_accounts_for_company(&mut tx, entry.company_id, &req.lines).await?;
     sqlx::query("DELETE FROM journal_lines WHERE journal_entry_id = $1")
         .bind(id)
         .execute(&mut *tx)
@@ -196,23 +199,25 @@ async fn update_journal(
 
 async fn delete_journal(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let result = sqlx::query(
         r#"
         UPDATE journal_entries
         SET deleted_at = now()
-        WHERE id = $1 AND status = 'draft' AND deleted_at IS NULL
+        WHERE id = $1 AND company_id = $2 AND status = 'draft' AND deleted_at IS NULL
         RETURNING id
         "#,
     )
     .bind(id)
+    .bind(user.company_id)
     .fetch_optional(&st.db)
     .await?;
 
     if result.is_none() {
         return Err(AppError::BadRequest(
-            "Only active draft entries can be deleted; reverse posted entries instead.".to_string(),
+            "Only active draft entries in this company can be deleted; reverse posted entries instead.".to_string(),
         ));
     }
 
@@ -221,6 +226,7 @@ async fn delete_journal(
 
 async fn reverse_journal(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<JournalEntry>, AppError> {
     let mut tx = st.db.begin().await?;
@@ -229,15 +235,16 @@ async fn reverse_journal(
         SELECT id, company_id, entry_no, entry_date, memo, status,
                entry_type, reference, reversal_of_id
         FROM journal_entries
-        WHERE id = $1 AND deleted_at IS NULL AND status = 'posted'
+        WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL AND status = 'posted'
         FOR UPDATE
         "#,
     )
     .bind(id)
+    .bind(user.company_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::BadRequest(
-        "Only active posted entries can be reversed".to_string(),
+        "Only active posted entries in this company can be reversed".to_string(),
     ))?;
 
     let reversal_id = Uuid::new_v4();
@@ -294,8 +301,22 @@ async fn reverse_journal(
 
 async fn post_journal(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    // post_journal_entry() hanya menerima ID; cek company dilakukan dulu agar
+    // user tidak bisa memposting jurnal milik company lain.
+    let owned = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM journal_entries WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL)",
+    )
+    .bind(id)
+    .bind(user.company_id)
+    .fetch_one(&st.db)
+    .await?;
+    if !owned {
+        return Err(AppError::NotFound);
+    }
+
     sqlx::query("SELECT post_journal_entry($1)")
         .bind(id)
         .execute(&st.db)
@@ -304,15 +325,23 @@ async fn post_journal(
     Ok(Json(serde_json::json!({ "status": "posted", "id": id })))
 }
 
-fn validate_journal_lines(
-    lines: &[crate::models::journal::CreateJournalLineReq],
-) -> Result<(), AppError> {
+fn pagination(params: PaginationParams) -> Result<(i64, i64), AppError> {
+    let limit = params.limit.unwrap_or(50);
+    let offset = params.offset.unwrap_or(0);
+    if !(1..=200).contains(&limit) || offset < 0 {
+        return Err(AppError::BadRequest(
+            "limit must be between 1 and 200 and offset cannot be negative".to_string(),
+        ));
+    }
+    Ok((limit, offset))
+}
+
+fn validate_journal_lines(lines: &[CreateJournalLineReq]) -> Result<(), AppError> {
     if lines.len() < 2 {
         return Err(AppError::BadRequest(
             "A journal entry must contain at least two lines".to_string(),
         ));
     }
-
     if lines.iter().any(|line| {
         line.debit < Decimal::ZERO
             || line.credit < Decimal::ZERO
@@ -320,50 +349,41 @@ fn validate_journal_lines(
             || (line.debit == Decimal::ZERO && line.credit == Decimal::ZERO)
     }) {
         return Err(AppError::BadRequest(
-            "Each journal line must have one positive debit or credit amount".to_string(),
+            "Each line must have either a positive debit or a positive credit, not both".to_string(),
         ));
     }
-
-    let debit: Decimal = lines.iter().map(|line| line.debit).sum();
-    let credit: Decimal = lines.iter().map(|line| line.credit).sum();
+    let debit: Decimal = lines.iter().map(|l| l.debit).sum();
+    let credit: Decimal = lines.iter().map(|l| l.credit).sum();
     if debit != credit {
         return Err(AppError::BadRequest(format!(
-            "Journal not balanced: debit={debit} credit={credit}"
+            "Journal is not balanced: debit {debit} != credit {credit}"
         )));
     }
-
     Ok(())
 }
 
 async fn validate_accounts_for_company(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     company_id: Uuid,
-    lines: &[crate::models::journal::CreateJournalLineReq],
+    lines: &[CreateJournalLineReq],
 ) -> Result<(), AppError> {
-    let account_ids = lines.iter().map(|line| line.account_id).collect::<Vec<_>>();
-    let valid_count: i64 = sqlx::query_scalar(
+    let ids: Vec<Uuid> = lines.iter().map(|l| l.account_id).collect();
+    let count: i64 = sqlx::query_scalar(
         r#"
-        SELECT COUNT(DISTINCT id)
-        FROM accounts
-        WHERE id = ANY($1) AND company_id = $2
-          AND is_active AND deleted_at IS NULL
+        SELECT COUNT(DISTINCT id) FROM accounts
+        WHERE id = ANY($1) AND company_id = $2 AND is_active AND deleted_at IS NULL
         "#,
     )
-    .bind(account_ids)
+    .bind(&ids)
     .bind(company_id)
     .fetch_one(&mut **tx)
     .await?;
 
-    let distinct_count = lines
-        .iter()
-        .map(|line| line.account_id)
-        .collect::<std::collections::HashSet<_>>()
-        .len() as i64;
-    if valid_count != distinct_count {
+    let unique: std::collections::HashSet<Uuid> = ids.into_iter().collect();
+    if count as usize != unique.len() {
         return Err(AppError::BadRequest(
-            "Journal lines must use active accounts belonging to the same company".to_string(),
+            "All journal accounts must belong to the current company and be active".to_string(),
         ));
     }
-
     Ok(())
 }

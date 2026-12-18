@@ -15,16 +15,6 @@ pub struct Account {
 }
 
 #[derive(Deserialize)]
-pub struct CreateAccountReq {
-    pub company_id: Uuid,
-    pub code: String,
-    pub name: String,
-    pub account_type: String,
-    pub normal_balance: String,
-    pub parent_id: Option<Uuid>,
-}
-
-#[derive(Deserialize)]
 pub struct UpdateAccountReq {
     pub code: String,
     pub name: String,

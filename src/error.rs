@@ -15,6 +15,10 @@ pub enum AppError {
 
     #[error("bad request: {0}")]
     BadRequest(String),
+
+    #[error("unauthorized")]
+    Unauthorized,
+
 }
 
 #[derive(Serialize)]
@@ -27,6 +31,16 @@ impl IntoResponse for AppError {
         match &self {
             AppError::Db(err) => {
                 if let Some(db_err) = err.as_database_error() {
+                    if db_err.code().as_deref() == Some("P0001") {
+                        // RAISE EXCEPTION dari fungsi/trigger PL/pgSQL.
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(ErrBody {
+                                error: db_err.message().to_string(),
+                            }),
+                        )
+                            .into_response();
+                    }
                     if db_err.code().as_deref() == Some("23505") {
                         let message = match db_err.constraint() {
                             Some("accounts_company_id_code_key") => {
@@ -64,6 +78,11 @@ impl IntoResponse for AppError {
             AppError::BadRequest(msg) => (
                 StatusCode::BAD_REQUEST,
                 Json(ErrBody { error: msg.clone() }),
+            )
+                .into_response(),
+            AppError::Unauthorized => (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrBody { error: "Authentication required".to_string() }),
             )
                 .into_response(),
         }

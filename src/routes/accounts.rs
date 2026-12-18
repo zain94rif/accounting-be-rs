@@ -1,18 +1,31 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Extension, Path, State},
     routing::{get, post},
     Json, Router,
 };
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::models::account::{Account, CreateAccountReq, UpdateAccountReq};
-use crate::{app::AppState, error::AppError};
+use crate::{
+    app::AppState,
+    auth::AuthUser,
+    error::AppError,
+    models::account::{Account, UpdateAccountReq},
+};
 
 #[derive(Deserialize)]
 pub struct PaginationParams {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+}
+
+#[derive(Deserialize)]
+pub struct CreateAccountReq {
+    pub code: String,
+    pub name: String,
+    pub account_type: String,
+    pub normal_balance: String,
+    pub parent_id: Option<Uuid>,
 }
 
 pub fn router() -> Router<AppState> {
@@ -26,10 +39,11 @@ pub fn router() -> Router<AppState> {
 
 async fn create_account(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Json(req): Json<CreateAccountReq>,
 ) -> Result<Json<Account>, AppError> {
     validate_account_fields(&req.code, &req.name, &req.account_type, &req.normal_balance)?;
-    validate_parent_account(&st.db, req.company_id, req.parent_id, None).await?;
+    validate_parent_account(&st.db, user.company_id, req.parent_id, None).await?;
 
     let rec = sqlx::query_as::<_, Account>(
         r#"
@@ -38,7 +52,7 @@ async fn create_account(
         RETURNING id, company_id, code, name, account_type, normal_balance, is_active, parent_id
         "#,
     )
-    .bind(req.company_id)
+    .bind(user.company_id)
     .bind(req.code)
     .bind(req.name)
     .bind(req.account_type)
@@ -52,6 +66,7 @@ async fn create_account(
 
 async fn list_accounts(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     axum::extract::Query(params): axum::extract::Query<PaginationParams>,
 ) -> Result<Json<Vec<Account>>, AppError> {
     let (limit, offset) = pagination(params)?;
@@ -60,11 +75,12 @@ async fn list_accounts(
         r#"
         SELECT id, company_id, code, name, account_type, normal_balance, is_active, parent_id
         FROM accounts
-        WHERE deleted_at IS NULL
+        WHERE company_id = $1 AND deleted_at IS NULL
         ORDER BY code
-        LIMIT $1 OFFSET $2
+        LIMIT $2 OFFSET $3
         "#,
     )
+    .bind(user.company_id)
     .bind(limit)
     .bind(offset)
     .fetch_all(&st.db)
@@ -75,46 +91,38 @@ async fn list_accounts(
 
 async fn get_account(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Account>, AppError> {
     let row = sqlx::query_as::<_, Account>(
         r#"
         SELECT id, company_id, code, name, account_type, normal_balance, is_active, parent_id
         FROM accounts
-        WHERE id = $1 AND deleted_at IS NULL
+        WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL
         "#,
     )
     .bind(id)
+    .bind(user.company_id)
     .fetch_optional(&st.db)
     .await?;
 
-    match row {
-        Some(a) => Ok(Json(a)),
-        None => Err(AppError::NotFound),
-    }
+    row.map(Json).ok_or(AppError::NotFound)
 }
 
 async fn update_account(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateAccountReq>,
 ) -> Result<Json<Account>, AppError> {
     validate_account_fields(&req.code, &req.name, &req.account_type, &req.normal_balance)?;
-    let company_id = sqlx::query_scalar::<_, Uuid>(
-        "SELECT company_id FROM accounts WHERE id = $1 AND deleted_at IS NULL",
-    )
-    .bind(id)
-    .fetch_optional(&st.db)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    validate_parent_account(&st.db, company_id, req.parent_id, Some(id)).await?;
 
     let row = sqlx::query_as::<_, Account>(
         r#"
         UPDATE accounts
         SET code = $2, name = $3, account_type = $4, normal_balance = $5,
             is_active = $6, parent_id = $7
-        WHERE id = $1 AND deleted_at IS NULL
+        WHERE id = $1 AND company_id = $8 AND deleted_at IS NULL
         RETURNING id, company_id, code, name, account_type, normal_balance, is_active, parent_id
         "#,
     )
@@ -125,20 +133,25 @@ async fn update_account(
     .bind(req.normal_balance)
     .bind(req.is_active)
     .bind(req.parent_id)
+    .bind(user.company_id)
     .fetch_optional(&st.db)
-    .await?;
+    .await?
+    .ok_or(AppError::NotFound)?;
+    validate_parent_account(&st.db, user.company_id, req.parent_id, Some(id)).await?;
 
-    row.map(Json).ok_or(AppError::NotFound)
+    Ok(Json(row))
 }
 
 async fn delete_account(
     State(st): State<AppState>,
+    Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND deleted_at IS NULL)",
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL)",
     )
     .bind(id)
+    .bind(user.company_id)
     .fetch_one(&st.db)
     .await?;
 

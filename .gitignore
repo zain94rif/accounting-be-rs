@@ -2,3 +2,5 @@
 /topcoat-poc/target
 .env
 Cargo.lock
+progress.md
+prd.md

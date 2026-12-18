@@ -1,8 +1,7 @@
-use std::{
-    collections::HashMap,
-    sync::{Mutex, PoisonError},
-    time::SystemTime,
-};
+use std::time::Duration;
+
+use argon2::PasswordVerifier;
+use topcoat::cookie::Cookies as _;
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -18,7 +17,6 @@ use topcoat::{
         error::{SeeOther, see_other},
         href, layout, page, route,
     },
-    session::{self, TokenHash},
     view::{View, view},
 };
 use uuid::Uuid;
@@ -59,7 +57,8 @@ struct JournalRow {
 
 #[derive(Deserialize)]
 struct LoginForm {
-    company_id: Uuid,
+    email: String,
+    password: String,
 }
 
 #[derive(Deserialize)]
@@ -114,61 +113,60 @@ struct CashFlowRow {
     counterpart_account_name: String,
 }
 
-#[derive(Debug)]
-struct SessionRecord {
+const SESSION_COOKIE: &str = "accounting_session";
+const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+
+#[derive(sqlx::FromRow)]
+struct CurrentUser {
     company_id: Uuid,
-    expires_at: SystemTime,
 }
 
-#[derive(Debug, Default)]
-struct SessionDatabase {
-    sessions: Mutex<HashMap<TokenHash, SessionRecord>>,
+fn session_cookie(cx: &Cx) -> Option<String> {
+    topcoat::cookie::cookies(cx)
+        .get(SESSION_COOKIE)
+        .map(|cookie| cookie.value().to_string())
 }
 
-impl SessionDatabase {
-    fn create(&self, session: session::Session, company_id: Uuid) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                session.token_hash,
-                SessionRecord {
-                    company_id,
-                    expires_at: session.expires_at,
-                },
-            );
+fn decode_hash(token: &str) -> Option<Vec<u8>> {
+    if token.len() != 64 {
+        return None;
     }
+    let mut bytes = Vec::with_capacity(32);
+    for chunk in token.as_bytes().chunks_exact(2) {
+        bytes.push(u8::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()?);
+    }
+    Some(bytes)
+}
 
-    fn read(&self, token_hash: &TokenHash) -> Option<Uuid> {
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(token_hash)
-            .filter(|record| record.expires_at > SystemTime::now())
-            .map(|record| record.company_id)
-    }
-
-    fn delete(&self, token_hash: &TokenHash) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(token_hash);
-    }
+async fn current_user(cx: &Cx) -> Result<Option<CurrentUser>> {
+    let Some(token) = session_cookie(cx) else {
+        return Ok(None);
+    };
+    let Some(hash) = decode_hash(&token) else {
+        return Ok(None);
+    };
+    let pool = context::<PgPool>(cx);
+    let user = sqlx::query_as::<_, CurrentUser>(
+        r#"
+        SELECT u.company_id
+        FROM sessions s
+        JOIN users u ON u.id = s.user_id
+        WHERE s.token_hash = $1 AND s.expires_at > now() AND u.is_active
+        "#,
+    )
+    .bind(hash)
+    .fetch_optional(pool)
+    .await?;
+    Ok(user)
 }
 
 async fn current_company(cx: &Cx) -> Result<Option<Uuid>> {
-    let Some(token_hash) = session::token_hash(cx).await? else {
-        return Ok(None);
-    };
-
-    let database = context::<SessionDatabase>(cx);
-    Ok(database.read(&token_hash))
+    Ok(current_user(cx).await?.map(|user| user.company_id))
 }
 
 pub fn router(pool: PgPool) -> Router {
     Router::builder()
         .with(pool)
-        .with(SessionDatabase::default())
         .layer(CookieLayer::new())
         .layout(root_layout)
         .page(dashboard)
@@ -393,7 +391,7 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                                 <div class="topbar-title">"Company ledger"</div>
                             </div>
                             <div class="topbar-right">
-                                <a class="text-link" href="/login">"Select company"</a>
+                                <a class="text-link" href="/login">"Account"</a>
                                 <span class="online"><span class="online-dot"></span>"System online"</span>
                                 <span class="avatar">"AC"</span>
                                 if signed_in {
@@ -1490,26 +1488,29 @@ async fn insert_cash_lines(
 
 #[page("/login")]
 async fn login(cx: &Cx) -> Result<impl View> {
+    let notice = if current_user(cx).await?.is_some() {
+        "Signed in. Use the form to switch accounts."
+    } else {
+        "Sign in with your accounting user account."
+    };
     Ok(view! {
         <div class="login-wrap">
             <section class="login-card">
                 <span class="brand-mark">"L"</span>
                 <p class="eyebrow">"Workspace"</p>
-                <h1>"Select a company"</h1>
-                <p class="subheading">"Open a company ledger to view its accounts and journal activity."</p>
-                <div class="notice">
-                    "Prototype only: this screen selects a company by ID and does not authenticate a user."
-                </div>
+                <h1>"Sign in"</h1>
+                <p class="subheading">"Open your company ledger."</p>
+                <div class="notice">(notice)</div>
                 <form method="POST" action=(href!(login_submit))>
                     <label>
-                        "Company ID"
-                        <input
-                            name="company_id"
-                            required="true"
-                            placeholder="Enter company UUID"
-                        >
+                        "Email"
+                        <input name="email" type="email" required="true" placeholder="you@company.com">
                     </label>
-                    <button class="button" type="submit">"Continue to workspace"</button>
+                    <label>
+                        "Password"
+                        <input name="password" type="password" required="true" placeholder="Password">
+                    </label>
+                    <button class="button" type="submit">"Sign in"</button>
                 </form>
             </section>
         </div>
@@ -1519,27 +1520,77 @@ async fn login(cx: &Cx) -> Result<impl View> {
 #[route(POST "/login")]
 async fn login_submit(cx: &Cx, Form(form): Form<LoginForm>) -> Result<SeeOther> {
     let pool = context::<PgPool>(cx);
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)")
-        .bind(form.company_id)
-        .fetch_one(pool)
+    let row: Option<(Uuid, Uuid, String, Option<String>)> = sqlx::query_as(
+        r#"
+        SELECT id, company_id, email, password_hash
+        FROM users
+        WHERE lower(email) = lower($1) AND is_active
+        "#,
+    )
+    .bind(form.email.trim())
+    .fetch_optional(pool)
+    .await?;
+
+    let Some((user_id, company_id, email, stored_hash)) = row else {
+        bail!("Invalid email or password");
+    };
+    let stored_hash = stored_hash.ok_or_else(|| topcoat::Error::msg("Invalid email or password"))?;
+    let parsed = argon2::PasswordHash::new(&stored_hash)
+        .map_err(|_| topcoat::Error::msg("Invalid stored password hash"))?;
+    argon2::Argon2::default()
+        .verify_password(form.password.as_bytes(), &parsed)
+        .map_err(|_| topcoat::Error::msg("Invalid email or password"))?;
+
+    let mut token_bytes = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rng(), &mut token_bytes);
+    let token: String = token_bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let expires_at = chrono::Utc::now() + chrono::Duration::from_std(SESSION_TTL).unwrap();
+    sqlx::query(
+        r#"
+        INSERT INTO sessions (token_hash, user_id, company_id, expires_at)
+        VALUES ($1, $2, $3, $4)
+        "#,
+    )
+    .bind(token_bytes.to_vec())
+    .bind(user_id)
+    .bind(company_id)
+    .bind(expires_at)
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE users SET last_login_at = now() WHERE id = $1")
+        .bind(user_id)
+        .execute(pool)
         .await?;
 
-    if !exists {
-        return Ok(see_other(href!(login).resolve(cx)));
+    let mut cookie = topcoat::cookie::Cookie::new(SESSION_COOKIE, token);
+    cookie.set_http_only(true);
+    cookie.set_same_site(topcoat::cookie::SameSite::Lax);
+    cookie.set_path("/");
+    cookie.set_max_age(topcoat::cookie::time::Duration::seconds(SESSION_TTL.as_secs() as i64));
+    if std::env::var("APP_ENV").as_deref() == Ok("production") {
+        cookie.set_secure(true);
     }
-
-    let session = session::start(cx).await?;
-    context::<SessionDatabase>(cx).create(session, form.company_id);
+    topcoat::cookie::cookies(cx).add(cookie);
+    let _ = email;
 
     Ok(see_other(href!(dashboard).resolve(cx)))
 }
 
 #[route(POST "/logout")]
 async fn logout(cx: &Cx) -> Result<SeeOther> {
-    if let Some(token_hash) = session::stop(cx).await? {
-        context::<SessionDatabase>(cx).delete(&token_hash);
+    if let Some(token) = session_cookie(cx) {
+        if let Some(hash) = decode_hash(&token) {
+            let pool = context::<PgPool>(cx);
+            sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+                .bind(hash)
+                .execute(pool)
+                .await?;
+        }
     }
-
+    let mut removal = topcoat::cookie::Cookie::new(SESSION_COOKIE, "");
+    removal.set_path("/");
+    removal.set_max_age(topcoat::cookie::time::Duration::ZERO);
+    topcoat::cookie::cookies(cx).remove(removal);
     Ok(see_other(href!(login).resolve(cx)))
 }
 

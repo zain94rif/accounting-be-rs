@@ -1,4 +1,9 @@
 use anyhow::{bail, Context};
+use argon2::{
+    password_hash::{PasswordHasher, SaltString},
+    Argon2,
+};
+use rand::RngCore;
 use rust_decimal::Decimal;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use uuid::Uuid;
@@ -23,8 +28,34 @@ async fn main() -> anyhow::Result<()> {
 
     sqlx::migrate!("./migrations").run(&pool).await?;
     seed(&pool).await?;
+    let password = std::env::var("APP_BOOTSTRAP_PASSWORD")
+        .unwrap_or_else(|_| "admin123".to_string());
+    seed_demo_user(&pool, &password).await?;
 
     println!("Demo data is ready (company ID: {DEMO_COMPANY_ID})");
+    println!("Demo login: admin@local / {password}");
+    Ok(())
+}
+
+async fn seed_demo_user(pool: &PgPool, password: &str) -> anyhow::Result<()> {
+    let mut salt_bytes = [0u8; 16];
+    rand::rng().fill_bytes(&mut salt_bytes);
+    let salt = SaltString::encode_b64(&salt_bytes).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .to_string();
+    sqlx::query(
+        r#"
+        INSERT INTO users (company_id, email, password_hash, role)
+        VALUES ($1, 'admin@local', $2, 'admin')
+        ON CONFLICT (company_id, email) DO NOTHING
+        "#,
+    )
+    .bind(DEMO_COMPANY_ID)
+    .bind(hash)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
