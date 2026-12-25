@@ -175,6 +175,7 @@ pub fn router(pool: PgPool) -> Router {
         .page(accounts)
         .page(journals)
         .page(cash_flows)
+        .page(reports_page)
         .page(login)
         .route(account_create)
         .route(account_update)
@@ -382,6 +383,9 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                             </a>
                             <a class="nav-link" href="/cash-flows">
                                 <span class="nav-icon">"CF"</span><span class="nav-text">"Cash In / Out"</span>
+                            </a>
+                            <a class="nav-link" href="/reports">
+                                <span class="nav-icon">"RP"</span><span class="nav-text">"Reports"</span>
                             </a>
                         </nav>
                         <div class="sidebar-foot">"Simple accounting, clear numbers."</div>
@@ -1143,6 +1147,145 @@ async fn cash_flows(cx: &Cx) -> Result<impl View> {
     })
 }
 
+
+#[derive(FromRow)]
+struct TrialBalanceRowView {
+    code: String,
+    name: String,
+    account_type: String,
+    debit: Decimal,
+    credit: Decimal,
+    balance: Decimal,
+}
+
+#[derive(FromRow)]
+struct PnlRowView {
+    code: String,
+    name: String,
+    account_type: String,
+    balance: Decimal,
+}
+
+#[page("/reports")]
+async fn reports_page(cx: &Cx) -> Result<impl View> {
+    let pool = context::<PgPool>(cx);
+    let company_id = current_company(cx).await?;
+
+    let (tb, revenue, expense) = match company_id {
+        Some(company_id) => {
+            let tb = sqlx::query_as::<_, TrialBalanceRowView>(
+                r#"
+                SELECT a.code, a.name, a.account_type,
+                  COALESCE(SUM(jl.debit),0)::numeric AS debit,
+                  COALESCE(SUM(jl.credit),0)::numeric AS credit,
+                  CASE WHEN a.normal_balance='debit'
+                       THEN COALESCE(SUM(jl.debit),0)-COALESCE(SUM(jl.credit),0)
+                       ELSE COALESCE(SUM(jl.credit),0)-COALESCE(SUM(jl.debit),0)
+                  END::numeric AS balance
+                FROM accounts a
+                LEFT JOIN journal_lines jl ON jl.account_id=a.id
+                LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id
+                  AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
+                WHERE a.company_id=$1 AND a.deleted_at IS NULL
+                GROUP BY a.id,a.code,a.name,a.account_type,a.normal_balance
+                ORDER BY a.code
+                "#,
+            ).bind(company_id).fetch_all(pool).await?;
+
+            let pnl = sqlx::query_as::<_, PnlRowView>(
+                r#"
+                SELECT a.code, a.name, a.account_type,
+                  CASE WHEN a.normal_balance='debit'
+                       THEN COALESCE(SUM(jl.debit),0)-COALESCE(SUM(jl.credit),0)
+                       ELSE COALESCE(SUM(jl.credit),0)-COALESCE(SUM(jl.debit),0)
+                  END::numeric AS balance
+                FROM accounts a
+                LEFT JOIN journal_lines jl ON jl.account_id=a.id
+                LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id
+                  AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
+                WHERE a.company_id=$1 AND a.deleted_at IS NULL AND a.account_type IN ('revenue','expense')
+                GROUP BY a.id,a.code,a.name,a.account_type,a.normal_balance
+                ORDER BY a.code
+                "#,
+            ).bind(company_id).fetch_all(pool).await?;
+
+            let mut revenue = vec![]; let mut expense = vec![];
+            for r in pnl { if r.account_type == "revenue" { revenue.push(r); } else { expense.push(r); } }
+            (tb, revenue, expense)
+        }
+        None => (vec![], vec![], vec![]),
+    };
+
+    let total_debit: Decimal = tb.iter().map(|r| r.debit).sum();
+    let total_credit: Decimal = tb.iter().map(|r| r.credit).sum();
+    let total_revenue: Decimal = revenue.iter().map(|r| r.balance).sum();
+    let total_expense: Decimal = expense.iter().map(|r| r.balance).sum();
+    let net_income = total_revenue - total_expense;
+
+    Ok(view! {
+        <div class="page-heading">
+            <div>
+                <p class="eyebrow">"Financial reports"</p>
+                <h1>"Reports"</h1>
+                <p class="subheading">"Trial balance and profit & loss from posted journals."</p>
+            </div>
+        </div>
+
+        if company_id.is_some() {
+            <section class="stats-grid">
+                <article class="stat-card">
+                    <div><p class="stat-label">"Total revenue"</p><strong class="stat-value">(total_revenue.to_string())</strong></div>
+                </article>
+                <article class="stat-card">
+                    <div><p class="stat-label">"Net income"</p><strong class="stat-value">(net_income.to_string())</strong>
+                    <span class="stat-note">"Revenue - Expense"</span></div>
+                </article>
+            </section>
+
+            <section class="panel" style="margin-bottom:18px;">
+                <div class="panel-heading"><div><p class="eyebrow">"Trial balance"</p><h2 class="panel-title">"All accounts"</h2></div></div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>"Code"</th><th>"Account"</th><th>"Type"</th><th>"Debit"</th><th>"Credit"</th><th>"Balance"</th></tr></thead>
+                        <tbody>
+                            for row in &tb {
+                                <tr>
+                                    <td class="primary-cell">(row.code.clone())</td>
+                                    <td>(row.name.clone())</td>
+                                    <td>(row.account_type.clone())</td>
+                                    <td>(row.debit.to_string())</td>
+                                    <td>(row.credit.to_string())</td>
+                                    <td>(row.balance.to_string())</td>
+                                </tr>
+                            }
+                            <tr><td class="primary-cell">"Total"</td><td></td><td></td><td>(total_debit.to_string())</td><td>(total_credit.to_string())</td><td></td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="panel">
+                <div class="panel-heading"><div><p class="eyebrow">"Income statement"</p><h2 class="panel-title">"Revenue & expenses"</h2></div></div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>"Code"</th><th>"Account"</th><th>"Type"</th><th>"Balance"</th></tr></thead>
+                        <tbody>
+                            for row in &revenue {
+                                <tr><td class="primary-cell">(row.code.clone())</td><td>(row.name.clone())</td><td>"revenue"</td><td>(row.balance.to_string())</td></tr>
+                            }
+                            for row in &expense {
+                                <tr><td class="primary-cell">(row.code.clone())</td><td>(row.name.clone())</td><td>"expense"</td><td>(row.balance.to_string())</td></tr>
+                            }
+                            <tr><td class="primary-cell">"Net income"</td><td></td><td></td><td>(net_income.to_string())</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        } else {
+            <section class="panel empty-state"><strong>"Select a company workspace"</strong><p><a class="button" href="/login">"Sign in"</a></p></section>
+        }
+    })
+}
 #[route(POST "/journals/post")]
 async fn journal_post(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
     let Some(user) = current_user(cx).await? else {
