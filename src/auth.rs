@@ -38,6 +38,30 @@ pub struct AuthUser {
     pub email: String,
 }
 
+impl AuthUser {
+    pub fn can_write(&self) -> bool {
+        matches!(self.role.as_str(), "admin" | "accountant")
+    }
+
+    pub fn require_write(&self) -> Result<(), AppError> {
+        if self.can_write() {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden(
+                "Read-only users are not allowed to perform this action".to_string(),
+            ))
+        }
+    }
+
+    pub fn require_admin(&self) -> Result<(), AppError> {
+        if self.role == "admin" {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden("Admin role required".to_string()))
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct LoginResponse {
     user: UserInfo,

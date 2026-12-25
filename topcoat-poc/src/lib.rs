@@ -118,7 +118,9 @@ const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 
 #[derive(sqlx::FromRow)]
 struct CurrentUser {
+    id: Uuid,
     company_id: Uuid,
+    role: String,
 }
 
 fn session_cookie(cx: &Cx) -> Option<String> {
@@ -148,7 +150,7 @@ async fn current_user(cx: &Cx) -> Result<Option<CurrentUser>> {
     let pool = context::<PgPool>(cx);
     let user = sqlx::query_as::<_, CurrentUser>(
         r#"
-        SELECT u.company_id
+        SELECT u.id, u.company_id, u.role
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.is_active
@@ -661,9 +663,11 @@ async fn accounts(cx: &Cx) -> Result<impl View> {
 
 #[route(POST "/accounts/create")]
 async fn account_create(cx: &Cx, Form(form): Form<AccountCreateForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
 
     validate_account_fields(&form.account_type, &form.normal_balance)?;
     let pool = context::<PgPool>(cx);
@@ -686,9 +690,11 @@ async fn account_create(cx: &Cx, Form(form): Form<AccountCreateForm>) -> Result<
 
 #[route(POST "/accounts/update")]
 async fn account_update(cx: &Cx, Form(form): Form<AccountUpdateForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
 
     validate_account_fields(&form.account_type, &form.normal_balance)?;
     let is_active = form.is_active.is_some();
@@ -719,9 +725,11 @@ async fn account_update(cx: &Cx, Form(form): Form<AccountUpdateForm>) -> Result<
 
 #[route(POST "/accounts/delete")]
 async fn account_delete(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
 
     let pool = context::<PgPool>(cx);
     let mut tx = pool.begin().await?;
@@ -1137,9 +1145,11 @@ async fn cash_flows(cx: &Cx) -> Result<impl View> {
 
 #[route(POST "/journals/post")]
 async fn journal_post(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
     let pool = context::<PgPool>(cx);
     let mut tx = pool.begin().await?;
     let exists = sqlx::query_scalar::<_, bool>(
@@ -1168,9 +1178,11 @@ async fn journal_post(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOthe
 
 #[route(POST "/journals/delete")]
 async fn journal_delete(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
     let pool = context::<PgPool>(cx);
     let result = sqlx::query(
         r#"
@@ -1190,9 +1202,11 @@ async fn journal_delete(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOt
 
 #[route(POST "/journals/reverse")]
 async fn journal_reverse(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
     let pool = context::<PgPool>(cx);
     let mut tx = pool.begin().await?;
     let source = sqlx::query_as::<_, JournalRow>(
@@ -1261,9 +1275,11 @@ async fn journal_reverse(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeO
 
 #[route(POST "/cash-flows/create")]
 async fn cash_flow_create(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
     validate_cash_flow(&form)?;
 
     let pool = context::<PgPool>(cx);
@@ -1298,9 +1314,11 @@ async fn cash_flow_create(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<See
 
 #[route(POST "/cash-flows/update")]
 async fn cash_flow_update(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
     let entry_id = form
         .id
         .ok_or_else(|| topcoat::Error::msg("Missing cash-flow entry ID"))?;
@@ -1346,9 +1364,11 @@ async fn cash_flow_update(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<See
 
 #[route(POST "/cash-flows/delete")]
 async fn cash_flow_delete(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
     let pool = context::<PgPool>(cx);
     let result = sqlx::query(
         r#"
@@ -1369,9 +1389,11 @@ async fn cash_flow_delete(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<See
 
 #[route(POST "/cash-flows/post")]
 async fn cash_flow_post(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
-    let Some(company_id) = current_company(cx).await? else {
+    let Some(user) = current_user(cx).await? else {
         return Ok(see_other(href!(login).resolve(cx)));
     };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    let company_id = user.company_id;
     let pool = context::<PgPool>(cx);
     let result = sqlx::query(
         r#"

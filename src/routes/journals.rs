@@ -45,6 +45,7 @@ async fn create_journal(
     Extension(user): Extension<AuthUser>,
     Json(req): Json<CreateJournalReq>,
 ) -> Result<Json<JournalEntry>, AppError> {
+    user.require_write()?;
     validate_journal_lines(&req.lines)?;
 
     let mut tx = st.db.begin().await?;
@@ -53,8 +54,8 @@ async fn create_journal(
     let entry = sqlx::query_as::<_, JournalEntry>(
         r#"
         INSERT INTO journal_entries
-            (company_id, entry_no, entry_date, memo, status, entry_type, reference)
-        VALUES ($1,$2,$3,$4,'draft','general',$5)
+            (company_id, entry_no, entry_date, memo, status, entry_type, reference, created_by)
+        VALUES ($1,$2,$3,$4,'draft','general',$5,$6)
         RETURNING id, company_id, entry_no, entry_date, memo, status,
                   entry_type, reference, reversal_of_id
         "#,
@@ -64,6 +65,7 @@ async fn create_journal(
     .bind(req.entry_date)
     .bind(req.memo)
     .bind(req.reference)
+    .bind(user.id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -151,6 +153,7 @@ async fn update_journal(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateJournalReq>,
 ) -> Result<Json<JournalEntry>, AppError> {
+    user.require_write()?;
     validate_journal_lines(&req.lines)?;
 
     let mut tx = st.db.begin().await?;
@@ -202,6 +205,7 @@ async fn delete_journal(
     Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    user.require_write()?;
     let result = sqlx::query(
         r#"
         UPDATE journal_entries
@@ -229,6 +233,7 @@ async fn reverse_journal(
     Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<JournalEntry>, AppError> {
+    user.require_write()?;
     let mut tx = st.db.begin().await?;
     let source = sqlx::query_as::<_, JournalEntry>(
         r#"
@@ -304,6 +309,7 @@ async fn post_journal(
     Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    user.require_write()?;
     // post_journal_entry() hanya menerima ID; cek company dilakukan dulu agar
     // user tidak bisa memposting jurnal milik company lain.
     let owned = sqlx::query_scalar::<_, bool>(

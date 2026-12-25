@@ -42,6 +42,7 @@ async fn create_account(
     Extension(user): Extension<AuthUser>,
     Json(req): Json<CreateAccountReq>,
 ) -> Result<Json<Account>, AppError> {
+    user.require_write()?;
     validate_account_fields(&req.code, &req.name, &req.account_type, &req.normal_balance)?;
     validate_parent_account(&st.db, user.company_id, req.parent_id, None).await?;
 
@@ -115,6 +116,7 @@ async fn update_account(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateAccountReq>,
 ) -> Result<Json<Account>, AppError> {
+    user.require_write()?;
     validate_account_fields(&req.code, &req.name, &req.account_type, &req.normal_balance)?;
 
     let row = sqlx::query_as::<_, Account>(
@@ -147,6 +149,7 @@ async fn delete_account(
     Extension(user): Extension<AuthUser>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    user.require_write()?;
     let exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL)",
     )

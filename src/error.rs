@@ -19,6 +19,8 @@ pub enum AppError {
     #[error("unauthorized")]
     Unauthorized,
 
+    #[error("forbidden: {0}")]
+    Forbidden(String),
 }
 
 #[derive(Serialize)]
@@ -83,6 +85,11 @@ impl IntoResponse for AppError {
             AppError::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
                 Json(ErrBody { error: "Authentication required".to_string() }),
+            )
+                .into_response(),
+            AppError::Forbidden(msg) => (
+                StatusCode::FORBIDDEN,
+                Json(ErrBody { error: msg.to_string() }),
             )
                 .into_response(),
         }
