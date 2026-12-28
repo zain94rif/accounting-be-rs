@@ -87,7 +87,7 @@ struct RecordIdForm {
 #[derive(Deserialize)]
 struct CashFlowForm {
     id: Option<Uuid>,
-    entry_no: String,
+    entry_no: Option<String>,
     entry_date: NaiveDate,
     reference: Option<String>,
     memo: Option<String>,
@@ -960,7 +960,7 @@ async fn cash_flows(cx: &Cx) -> Result<impl View> {
                 </div>
                 <div class="inline-edit">
                     <form method="POST" action=(href!(cash_flow_create)) class="form-grid">
-                        <label>"Entry number"<input name="entry_no" required="true" placeholder="e.g. CASH-2026-001"></label>
+                        <label>"Entry number"<input name="entry_no" placeholder="Leave blank to generate automatically"></label>
                         <label>"Date"<input name="entry_date" type="date" required="true"></label>
                         <label>"Reference"<input name="reference" placeholder="Receipt or invoice no."></label>
                         <label>"Description"<input name="memo" required="true" placeholder="What was received or paid?"></label>
@@ -1383,8 +1383,9 @@ async fn journal_reverse(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeO
     sqlx::query(
         r#"
         INSERT INTO journal_entries
-            (id, company_id, entry_no, entry_date, memo, status, entry_type, reference, reversal_of_id)
-        VALUES ($1, $2, $3, CURRENT_DATE, $4, 'draft', 'reversal', $5, $6)
+            (id, company_id, entry_no, entry_date, memo, status, entry_type,
+             reference, reversal_of_id, created_by)
+        VALUES ($1, $2, $3, CURRENT_DATE, $4, 'draft', 'reversal', $5, $6, $7)
         "#,
     )
     .bind(reversal_id)
@@ -1393,6 +1394,7 @@ async fn journal_reverse(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeO
     .bind(format!("Reversal of {}", source.entry_no))
     .bind(source.entry_no)
     .bind(form.id)
+    .bind(user.id)
     .execute(&mut *tx)
     .await?;
 
@@ -1429,17 +1431,38 @@ async fn cash_flow_create(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<See
     validate_cash_accounts(pool, company_id, &form).await?;
 
     let mut tx = pool.begin().await?;
+    let prefix = if form.direction == "cash_in" {
+        "CI"
+    } else {
+        "CO"
+    };
+    let entry_no = match form
+        .entry_no
+        .as_deref()
+        .map(str::trim)
+        .filter(|entry_no| !entry_no.is_empty())
+    {
+        Some(entry_no) => entry_no.to_string(),
+        None => {
+            sqlx::query_scalar::<_, String>("SELECT next_journal_number($1, $2, $3)")
+                .bind(company_id)
+                .bind(form.entry_date)
+                .bind(prefix)
+                .fetch_one(&mut *tx)
+                .await?
+        }
+    };
     let entry_id = sqlx::query_scalar::<_, Uuid>(
         r#"
         INSERT INTO journal_entries
             (company_id, entry_no, entry_date, memo, reference, status, entry_type,
-             cash_account_id, counterpart_account_id, cash_amount)
-        VALUES ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, $9)
+             cash_account_id, counterpart_account_id, cash_amount, created_by)
+        VALUES ($1, $2, $3, $4, $5, 'draft', $6, $7, $8, $9, $10)
         RETURNING id
         "#,
     )
     .bind(company_id)
-    .bind(form.entry_no.trim())
+    .bind(entry_no)
     .bind(form.entry_date)
     .bind(form.memo.as_deref().map(str::trim))
     .bind(form.reference.as_deref().map(str::trim))
@@ -1447,6 +1470,7 @@ async fn cash_flow_create(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<See
     .bind(form.cash_account_id)
     .bind(form.counterpart_account_id)
     .bind(form.amount)
+    .bind(user.id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -1470,17 +1494,22 @@ async fn cash_flow_update(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<See
     let pool = context::<PgPool>(cx);
     validate_cash_accounts(pool, company_id, &form).await?;
     let mut tx = pool.begin().await?;
+    let entry_no = form
+        .entry_no
+        .as_deref()
+        .map(str::trim)
+        .filter(|entry_no| !entry_no.is_empty());
     let updated = sqlx::query(
         r#"
         UPDATE journal_entries
-        SET entry_no = $1, entry_date = $2, reference = $3, memo = $4,
+        SET entry_no = COALESCE($1, entry_no), entry_date = $2, reference = $3, memo = $4,
             entry_type = $5, cash_account_id = $6,
             counterpart_account_id = $7, cash_amount = $8
         WHERE id = $9 AND company_id = $10 AND status = 'draft'
           AND deleted_at IS NULL AND entry_type IN ('cash_in', 'cash_out')
         "#,
     )
-    .bind(form.entry_no.trim())
+    .bind(entry_no)
     .bind(form.entry_date)
     .bind(form.reference.as_deref().map(str::trim))
     .bind(form.memo.as_deref().map(str::trim))
@@ -1603,9 +1632,6 @@ fn validate_cash_flow(form: &CashFlowForm) -> Result<()> {
     }
     if form.amount <= Decimal::ZERO {
         bail!("Amount must be greater than zero");
-    }
-    if form.entry_no.trim().is_empty() {
-        bail!("Entry number is required");
     }
     Ok(())
 }

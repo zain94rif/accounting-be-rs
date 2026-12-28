@@ -21,6 +21,9 @@ pub enum AppError {
 
     #[error("forbidden: {0}")]
     Forbidden(String),
+
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
 #[derive(Serialize)]
@@ -84,12 +87,23 @@ impl IntoResponse for AppError {
                 .into_response(),
             AppError::Unauthorized => (
                 StatusCode::UNAUTHORIZED,
-                Json(ErrBody { error: "Authentication required".to_string() }),
+                Json(ErrBody {
+                    error: "Authentication required".to_string(),
+                }),
             )
                 .into_response(),
             AppError::Forbidden(msg) => (
                 StatusCode::FORBIDDEN,
-                Json(ErrBody { error: msg.to_string() }),
+                Json(ErrBody {
+                    error: msg.to_string(),
+                }),
+            )
+                .into_response(),
+            AppError::Internal(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrBody {
+                    error: "Internal server error".to_string(),
+                }),
             )
                 .into_response(),
         }

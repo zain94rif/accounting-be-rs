@@ -43,12 +43,18 @@ user, bukan dari body/query.
 | POST | `/api/v1/login` | Login `{email, password}`, set cookie HttpOnly |
 | POST | `/api/v1/logout` | Hapus session (204) |
 | GET | `/me` | Data user & company dari sesi |
+| GET | `/v1/company` | Profil company saat ini |
+| PUT | `/v1/company` | Update nama company (admin) |
+| GET | `/v1/users?limit=&offset=` | Daftar user company (admin) |
+| POST | `/v1/users` | Undang user `{email, initial_password, role}` (admin) |
+| PUT | `/v1/users/:id/role` | Ubah role (admin; company harus tetap punya admin aktif) |
+| POST | `/v1/users/:id/reset-password` | Reset password dan cabut semua sesi user (admin) |
 | POST | `/v1/accounts` | Buat akun (company dari sesi) |
 | GET | `/v1/accounts?limit=&offset=` | Daftar akun milik company |
 | GET | `/v1/accounts/:id` | Detail akun |
 | PUT | `/v1/accounts/:id` | Update akun |
 | DELETE | `/v1/accounts/:id` | Soft delete (akun terpakai harus dinonaktifkan) |
-| POST | `/v1/journals` | Buat jurnal draft `{entry_no, entry_date, memo?, reference?, lines}` |
+| POST | `/v1/journals` | Buat draft `{entry_no?, entry_date, memo?, reference?, lines}`; nomor otomatis jika kosong |
 | GET | `/v1/journals?limit=&offset=` | Daftar jurnal milik company |
 | GET | `/v1/journals/:id` | Detail jurnal + lines |
 | PUT | `/v1/journals/:id` | Update draft (cek balance & akun company) |
@@ -72,6 +78,10 @@ curl -b cookies.txt http://localhost:3000/v1/accounts
 - `/cash-flows` — Kas masuk/keluar double-entry
 - `/login` — Login user (email + password)
 
+Nomor jurnal dapat diisi manual. Jika dikosongkan, sistem membuat nomor
+berurutan yang aman untuk request bersamaan: `JV-YYYY-NNNN` untuk jurnal umum,
+`CI-YYYY-NNNN` untuk kas masuk, dan `CO-YYYY-NNNN` untuk kas keluar.
+
 ## Integritas Data
 - Password di-hash dengan Argon2id; session token hanya disimpan sebagai hash
   di tabel `sessions`, cookie HttpOnly + SameSite=Lax (Secure di production).
@@ -81,12 +91,15 @@ curl -b cookies.txt http://localhost:3000/v1/accounts
   aktif, dan akun milik company yang sama.
 - Constraint DB membatasi `account_type`, `normal_balance`, `role`, dan
   `status` ke nilai yang sah.
+- Manajemen user hanya berlaku untuk company pada sesi admin. Pembuatan user
+  menerima password awal untuk disampaikan secara aman di luar aplikasi;
+  pengiriman email undangan belum tersedia.
 
 ## Catatan
 - Session tersimpan di PostgreSQL sehingga tetap berlaku setelah restart.
 - UI Topcoat masih POC, tetapi sudah memakai session/auth yang sama dengan API.
-- Role tersedia di sesi (`admin`, `accountant`, `viewer`), namun otorisasi
-  per-role belum diterapkan di semua endpoint (rencana Fase 1 lanjutan).
+- Admin dapat mengelola akun user company; perubahan password/role mencabut
+  sesi user terdampak dan company tidak dapat kehilangan admin aktif terakhir.
 - `rust_decimal` dipakai untuk uang; DB memakai `NUMERIC(18,2)`.
 
 Lihat `progress.md` untuk status dan `prd.md` untuk roadmap pengembangan.

@@ -22,7 +22,7 @@ pub struct PaginationParams {
 
 #[derive(Deserialize)]
 pub struct CreateJournalReq {
-    pub entry_no: String,
+    pub entry_no: Option<String>,
     pub entry_date: chrono::NaiveDate,
     pub memo: Option<String>,
     pub reference: Option<String>,
@@ -50,6 +50,21 @@ async fn create_journal(
 
     let mut tx = st.db.begin().await?;
     validate_accounts_for_company(&mut tx, user.company_id, &req.lines).await?;
+    let entry_no = match req
+        .entry_no
+        .as_deref()
+        .map(str::trim)
+        .filter(|entry_no| !entry_no.is_empty())
+    {
+        Some(entry_no) => entry_no.to_string(),
+        None => {
+            sqlx::query_scalar::<_, String>("SELECT next_journal_number($1, $2, 'JV')")
+                .bind(user.company_id)
+                .bind(req.entry_date)
+                .fetch_one(&mut *tx)
+                .await?
+        }
+    };
 
     let entry = sqlx::query_as::<_, JournalEntry>(
         r#"
@@ -61,7 +76,7 @@ async fn create_journal(
         "#,
     )
     .bind(user.company_id)
-    .bind(req.entry_no)
+    .bind(entry_no)
     .bind(req.entry_date)
     .bind(req.memo)
     .bind(req.reference)
@@ -258,8 +273,9 @@ async fn reverse_journal(
     sqlx::query(
         r#"
         INSERT INTO journal_entries
-            (id, company_id, entry_no, entry_date, memo, status, entry_type, reference, reversal_of_id)
-        VALUES ($1, $2, $3, CURRENT_DATE, $4, 'draft', 'reversal', $5, $6)
+            (id, company_id, entry_no, entry_date, memo, status, entry_type,
+             reference, reversal_of_id, created_by)
+        VALUES ($1, $2, $3, CURRENT_DATE, $4, 'draft', 'reversal', $5, $6, $7)
         "#,
     )
     .bind(reversal_id)
@@ -268,6 +284,7 @@ async fn reverse_journal(
     .bind(memo)
     .bind(source.entry_no)
     .bind(id)
+    .bind(user.id)
     .execute(&mut *tx)
     .await?;
 

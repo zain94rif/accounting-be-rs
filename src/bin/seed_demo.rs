@@ -22,6 +22,16 @@ async fn main() -> anyhow::Result<()> {
     let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL not set")?;
     let pool = PgPoolOptions::new()
         .max_connections(5)
+        .after_connect(|connection, _meta| {
+            Box::pin(async move {
+                sqlx::query(
+                    "SELECT set_config('search_path', current_setting('search_path') || ', public', false)",
+                )
+                .execute(connection)
+                .await?;
+                Ok(())
+            })
+        })
         .connect(&database_url)
         .await
         .context("failed to connect to PostgreSQL")?;
