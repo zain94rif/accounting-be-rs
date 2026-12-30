@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{app::AppState, auth::AuthUser, error::AppError};
+use crate::{app::AppState, audit, auth::AuthUser, error::AppError};
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct AccountingPeriod {
@@ -72,6 +72,15 @@ async fn create_period(
     .bind(req.end_date)
     .fetch_one(&st.db)
     .await?;
+    audit::record(
+        &st.db,
+        &user,
+        "create",
+        "accounting_period",
+        Some(row.id),
+        serde_json::json!({ "name": row.name, "start_date": row.start_date, "end_date": row.end_date }),
+    )
+    .await;
     Ok(Json(row))
 }
 
@@ -81,6 +90,45 @@ async fn close_period(
     Path(id): Path<Uuid>,
 ) -> Result<Json<AccountingPeriod>, AppError> {
     user.require_admin()?;
+    let mut tx = st.db.begin().await?;
+
+    let period = sqlx::query_as::<_, AccountingPeriod>(
+        r#"
+        SELECT id, company_id, name, start_date, end_date, status, closed_at
+        FROM accounting_periods
+        WHERE id = $1 AND company_id = $2 AND status = 'open'
+        FOR UPDATE
+        "#,
+    )
+    .bind(id)
+    .bind(user.company_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| {
+        AppError::BadRequest("Period not found, not in this company, or already closed".into())
+    })?;
+
+    let draft_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM journal_entries
+        WHERE company_id = $1
+          AND status = 'draft'
+          AND deleted_at IS NULL
+          AND entry_date BETWEEN $2 AND $3
+        "#,
+    )
+    .bind(user.company_id)
+    .bind(period.start_date)
+    .bind(period.end_date)
+    .fetch_one(&mut *tx)
+    .await?;
+    if draft_count > 0 {
+        return Err(AppError::BadRequest(format!(
+            "Cannot close period: {draft_count} draft journal entry/entries remain in this period. Post or delete them first."
+        )));
+    }
+
     let row = sqlx::query_as::<_, AccountingPeriod>(
         r#"
         UPDATE accounting_periods
@@ -92,8 +140,17 @@ async fn close_period(
     .bind(id)
     .bind(user.company_id)
     .bind(user.id)
-    .fetch_optional(&st.db)
-    .await?
-    .ok_or(AppError::BadRequest("Period not found, not in this company, or already closed".into()))?;
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    audit::record(
+        &st.db,
+        &user,
+        "close",
+        "accounting_period",
+        Some(row.id),
+        serde_json::json!({ "name": row.name, "start_date": row.start_date, "end_date": row.end_date }),
+    )
+    .await;
     Ok(Json(row))
 }

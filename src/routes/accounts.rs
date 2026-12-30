@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
+    audit,
     auth::AuthUser,
     error::AppError,
     models::account::{Account, UpdateAccountReq},
@@ -62,6 +63,15 @@ async fn create_account(
     .fetch_one(&st.db)
     .await?;
 
+    audit::record(
+        &st.db,
+        &user,
+        "create",
+        "account",
+        Some(rec.id),
+        serde_json::json!({ "code": rec.code, "name": rec.name, "account_type": rec.account_type }),
+    )
+    .await;
     Ok(Json(rec))
 }
 
@@ -141,6 +151,15 @@ async fn update_account(
     .ok_or(AppError::NotFound)?;
     validate_parent_account(&st.db, user.company_id, req.parent_id, Some(id)).await?;
 
+    audit::record(
+        &st.db,
+        &user,
+        "update",
+        "account",
+        Some(row.id),
+        serde_json::json!({ "code": row.code, "name": row.name, "is_active": row.is_active }),
+    )
+    .await;
     Ok(Json(row))
 }
 
@@ -181,6 +200,7 @@ async fn delete_account(
         .execute(&st.db)
         .await?;
 
+    audit::record(&st.db, &user, "delete", "account", Some(id), serde_json::json!({})).await;
     Ok(Json(serde_json::json!({ "status": "deleted", "id": id })))
 }
 

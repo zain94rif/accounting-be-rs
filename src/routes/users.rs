@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use crate::{app::AppState, auth::AuthUser, error::AppError};
+use crate::{app::AppState, audit, auth::AuthUser, error::AppError};
 
 #[derive(Deserialize)]
 struct ListUsersParams {
@@ -109,6 +109,15 @@ async fn invite_user(
     .bind(request.role)
     .fetch_one(&state.db)
     .await?;
+    audit::record(
+        &state.db,
+        &user,
+        "invite",
+        "user",
+        Some(managed_user.id),
+        serde_json::json!({ "email": managed_user.email, "role": managed_user.role }),
+    )
+    .await;
     Ok(Json(managed_user))
 }
 
@@ -144,6 +153,15 @@ async fn reset_password(
         .await?;
     transaction.commit().await?;
 
+    audit::record(
+        &state.db,
+        &user,
+        "reset_password",
+        "user",
+        Some(target_user_id),
+        serde_json::json!({ "sessions_revoked": true }),
+    )
+    .await;
     Ok(Json(serde_json::json!({
         "status": "password_reset",
         "user_id": target_user_id
@@ -207,6 +225,15 @@ async fn change_role(
         .await?;
     transaction.commit().await?;
 
+    audit::record(
+        &state.db,
+        &user,
+        "change_role",
+        "user",
+        Some(target_user_id),
+        serde_json::json!({ "from": target.0, "to": managed_user.role }),
+    )
+    .await;
     Ok(Json(managed_user))
 }
 

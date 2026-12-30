@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use uuid::Uuid;
 
-use crate::{app::AppState, auth::AuthUser, error::AppError};
+use crate::{app::AppState, audit, auth::AuthUser, error::AppError};
 
 #[derive(Serialize, FromRow)]
 struct CompanyProfile {
@@ -58,5 +58,14 @@ async fn update_company(
     .fetch_optional(&state.db)
     .await?
     .ok_or(AppError::NotFound)?;
+    audit::record(
+        &state.db,
+        &user,
+        "update",
+        "company",
+        Some(company.id),
+        serde_json::json!({ "name": company.name }),
+    )
+    .await;
     Ok(Json(company))
 }

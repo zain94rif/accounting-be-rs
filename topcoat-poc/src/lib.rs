@@ -15,7 +15,7 @@ use topcoat::{
         Router, Slot,
         content::Form,
         error::{SeeOther, see_other},
-        href, layout, page, route,
+        href, layout, page, query_params, route,
     },
     view::{View, view},
 };
@@ -121,6 +121,59 @@ struct CurrentUser {
     id: Uuid,
     company_id: Uuid,
     role: String,
+    email: String,
+}
+
+async fn audit_record(
+    pool: &PgPool,
+    user: &CurrentUser,
+    action: &str,
+    entity_type: &str,
+    entity_id: Option<Uuid>,
+    details: serde_json::Value,
+) {
+    audit_record_actor(
+        pool,
+        user.company_id,
+        Some(user.id),
+        &user.email,
+        action,
+        entity_type,
+        entity_id,
+        details,
+    )
+    .await;
+}
+
+async fn audit_record_actor(
+    pool: &PgPool,
+    company_id: Uuid,
+    actor_id: Option<Uuid>,
+    actor_email: &str,
+    action: &str,
+    entity_type: &str,
+    entity_id: Option<Uuid>,
+    details: serde_json::Value,
+) {
+    let result = sqlx::query(
+        r#"
+        INSERT INTO audit_logs
+          (company_id, actor_id, actor_email, action, entity_type, entity_id, details)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "#,
+    )
+    .bind(company_id)
+    .bind(actor_id)
+    .bind(actor_email)
+    .bind(action)
+    .bind(entity_type)
+    .bind(entity_id)
+    .bind(details)
+    .execute(pool)
+    .await;
+    if let Err(err) = result {
+        eprintln!("failed to write audit log: {err}");
+    }
 }
 
 fn session_cookie(cx: &Cx) -> Option<String> {
@@ -150,7 +203,7 @@ async fn current_user(cx: &Cx) -> Result<Option<CurrentUser>> {
     let pool = context::<PgPool>(cx);
     let user = sqlx::query_as::<_, CurrentUser>(
         r#"
-        SELECT u.id, u.company_id, u.role
+        SELECT u.id, u.company_id, u.role, u.email
         FROM sessions s
         JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = $1 AND s.expires_at > now() AND u.is_active
@@ -176,6 +229,7 @@ pub fn router(pool: PgPool) -> Router {
         .page(journals)
         .page(cash_flows)
         .page(reports_page)
+        .page(periods_page)
         .page(login)
         .route(account_create)
         .route(account_update)
@@ -187,6 +241,8 @@ pub fn router(pool: PgPool) -> Router {
         .route(cash_flow_update)
         .route(cash_flow_delete)
         .route(cash_flow_post)
+        .route(period_create)
+        .route(period_close)
         .route(login_submit)
         .route(logout)
         .route(health)
@@ -297,8 +353,15 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
             display: inline-flex; align-items: center; padding: 5px 9px; border-radius: 999px;
             background: var(--amber-soft); color: var(--amber); font-size: 10px; font-weight: 750; text-transform: capitalize;
         }
-        .status.posted { background: var(--green-soft); color: var(--green); }
-        .status.draft { background: var(--amber-soft); color: var(--amber); }
+        .status.posted, .status.closed { background: var(--green-soft); color: var(--green); }
+        .status.draft, .status.open { background: var(--amber-soft); color: var(--amber); }
+        .filter-bar { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; padding: 16px 22px; border-bottom: 1px solid var(--line); background: #fafbfd; }
+        .filter-bar label { display: grid; gap: 6px; color: #8794a8; font-size: 9px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
+        .filter-bar input, .filter-bar select { min-height: 36px; }
+        .filter-bar .button { min-height: 36px; }
+        .report-links { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+        .report-links a { font-size: 11px; font-weight: 700; color: var(--blue); }
+        .csv-link { font-size: 10px; font-weight: 750; color: var(--blue); }
         .active-label { color: var(--green); font-size: 11px; font-weight: 700; }
         .inactive-label { color: #8995a7; font-size: 11px; font-weight: 650; }
         .empty-state { padding: 34px 20px; text-align: center; color: var(--muted); font-size: 12px; }
@@ -386,6 +449,9 @@ async fn root_layout(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
                             </a>
                             <a class="nav-link" href="/reports">
                                 <span class="nav-icon">"RP"</span><span class="nav-text">"Reports"</span>
+                            </a>
+                            <a class="nav-link" href="/periods">
+                                <span class="nav-icon">"PD"</span><span class="nav-text">"Periods"</span>
                             </a>
                         </nav>
                         <div class="sidebar-foot">"Simple accounting, clear numbers."</div>
@@ -689,6 +755,15 @@ async fn account_create(cx: &Cx, Form(form): Form<AccountCreateForm>) -> Result<
     .execute(pool)
     .await?;
 
+    audit_record(
+        pool,
+        &user,
+        "create",
+        "account",
+        None,
+        serde_json::json!({ "code": form.code.trim(), "name": form.name.trim() }),
+    )
+    .await;
     Ok(see_other(href!(accounts).resolve(cx)))
 }
 
@@ -723,6 +798,15 @@ async fn account_update(cx: &Cx, Form(form): Form<AccountUpdateForm>) -> Result<
     if result.rows_affected() == 0 {
         bail!("Account not found in current company");
     }
+    audit_record(
+        pool,
+        &user,
+        "update",
+        "account",
+        Some(form.id),
+        serde_json::json!({ "code": form.code.trim(), "name": form.name.trim() }),
+    )
+    .await;
 
     Ok(see_other(href!(accounts).resolve(cx)))
 }
@@ -772,6 +856,7 @@ async fn account_delete(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOt
     }
 
     tx.commit().await?;
+    audit_record(pool, &user, "delete", "account", Some(form.id), serde_json::json!({})).await;
     Ok(see_other(href!(accounts).resolve(cx)))
 }
 
@@ -1166,72 +1251,315 @@ struct PnlRowView {
     balance: Decimal,
 }
 
+#[derive(FromRow)]
+struct AccountOptionView {
+    id: Uuid,
+    code: String,
+    name: String,
+    normal_balance: String,
+}
+
+#[derive(FromRow)]
+struct GlRawRow {
+    entry_date: NaiveDate,
+    entry_no: String,
+    description: Option<String>,
+    memo: Option<String>,
+    debit: Decimal,
+    credit: Decimal,
+}
+
+struct GlLineView {
+    entry_date: NaiveDate,
+    entry_no: String,
+    description: Option<String>,
+    memo: Option<String>,
+    debit: Decimal,
+    credit: Decimal,
+    balance: Decimal,
+}
+
+#[derive(FromRow)]
+struct CashFlowRowView {
+    entry_date: NaiveDate,
+    entry_no: String,
+    direction: String,
+    cash_account_code: String,
+    counterpart_code: String,
+    counterpart_name: String,
+    amount: Decimal,
+}
+
+#[query_params(error = bad_request)]
+struct ReportsQuery {
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    account_id: Option<Uuid>,
+}
+
+fn csv_query(from: Option<NaiveDate>, to: Option<NaiveDate>, account_id: Option<Uuid>) -> String {
+    let mut parts = vec!["format=csv".to_string()];
+    if let Some(from) = from {
+        parts.push(format!("from={from}"));
+    }
+    if let Some(to) = to {
+        parts.push(format!("to={to}"));
+    }
+    if let Some(account_id) = account_id {
+        parts.push(format!("account_id={account_id}"));
+    }
+    format!("?{}", parts.join("&"))
+}
+
 #[page("/reports")]
 async fn reports_page(cx: &Cx) -> Result<impl View> {
     let pool = context::<PgPool>(cx);
+    let query = query_params::<ReportsQuery>(cx)?;
     let company_id = current_company(cx).await?;
-
-    let (tb, revenue, expense) = match company_id {
-        Some(company_id) => {
-            let tb = sqlx::query_as::<_, TrialBalanceRowView>(
-                r#"
-                SELECT a.code, a.name, a.account_type,
-                  COALESCE(SUM(jl.debit),0)::numeric AS debit,
-                  COALESCE(SUM(jl.credit),0)::numeric AS credit,
-                  CASE WHEN a.normal_balance='debit'
-                       THEN COALESCE(SUM(jl.debit),0)-COALESCE(SUM(jl.credit),0)
-                       ELSE COALESCE(SUM(jl.credit),0)-COALESCE(SUM(jl.debit),0)
-                  END::numeric AS balance
-                FROM accounts a
-                LEFT JOIN journal_lines jl ON jl.account_id=a.id
-                LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id
-                  AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
-                WHERE a.company_id=$1 AND a.deleted_at IS NULL
-                GROUP BY a.id,a.code,a.name,a.account_type,a.normal_balance
-                ORDER BY a.code
-                "#,
-            ).bind(company_id).fetch_all(pool).await?;
-
-            let pnl = sqlx::query_as::<_, PnlRowView>(
-                r#"
-                SELECT a.code, a.name, a.account_type,
-                  CASE WHEN a.normal_balance='debit'
-                       THEN COALESCE(SUM(jl.debit),0)-COALESCE(SUM(jl.credit),0)
-                       ELSE COALESCE(SUM(jl.credit),0)-COALESCE(SUM(jl.debit),0)
-                  END::numeric AS balance
-                FROM accounts a
-                LEFT JOIN journal_lines jl ON jl.account_id=a.id
-                LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id
-                  AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
-                WHERE a.company_id=$1 AND a.deleted_at IS NULL AND a.account_type IN ('revenue','expense')
-                GROUP BY a.id,a.code,a.name,a.account_type,a.normal_balance
-                ORDER BY a.code
-                "#,
-            ).bind(company_id).fetch_all(pool).await?;
-
-            let mut revenue = vec![]; let mut expense = vec![];
-            for r in pnl { if r.account_type == "revenue" { revenue.push(r); } else { expense.push(r); } }
-            (tb, revenue, expense)
-        }
-        None => (vec![], vec![], vec![]),
+    let invalid_range = matches!((query.from, query.to), (Some(f), Some(t)) if f > t);
+    let (from, to) = if invalid_range {
+        (None, None)
+    } else {
+        (query.from, query.to)
     };
+
+    let mut account_options: Vec<AccountOptionView> = Vec::new();
+    let mut tb: Vec<TrialBalanceRowView> = Vec::new();
+    let mut revenue: Vec<PnlRowView> = Vec::new();
+    let mut expense: Vec<PnlRowView> = Vec::new();
+    let mut total_assets = Decimal::ZERO;
+    let mut total_liabilities = Decimal::ZERO;
+    let mut total_equity = Decimal::ZERO;
+    let mut gl_lines: Vec<GlLineView> = Vec::new();
+    let mut gl_opening = Decimal::ZERO;
+    let mut gl_closing = Decimal::ZERO;
+    let mut cash_lines: Vec<CashFlowRowView> = Vec::new();
+    let mut total_inflow = Decimal::ZERO;
+    let mut total_outflow = Decimal::ZERO;
+
+    if let Some(company_id) = company_id {
+        account_options = sqlx::query_as::<_, AccountOptionView>(
+            r#"
+            SELECT id, code, name, normal_balance
+            FROM accounts
+            WHERE company_id = $1 AND deleted_at IS NULL
+            ORDER BY code
+            "#,
+        )
+        .bind(company_id)
+        .fetch_all(pool)
+        .await?;
+
+        tb = sqlx::query_as::<_, TrialBalanceRowView>(
+            r#"
+            SELECT a.code, a.name, a.account_type,
+              COALESCE(SUM(jl.debit),0)::numeric AS debit,
+              COALESCE(SUM(jl.credit),0)::numeric AS credit,
+              CASE WHEN a.normal_balance='debit'
+                   THEN COALESCE(SUM(jl.debit),0)-COALESCE(SUM(jl.credit),0)
+                   ELSE COALESCE(SUM(jl.credit),0)-COALESCE(SUM(jl.debit),0)
+              END::numeric AS balance
+            FROM accounts a
+            LEFT JOIN journal_lines jl ON jl.account_id=a.id
+            LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id
+              AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
+              AND ($2::date IS NULL OR je.entry_date >= $2)
+              AND ($3::date IS NULL OR je.entry_date <= $3)
+            WHERE a.company_id=$1 AND a.deleted_at IS NULL
+            GROUP BY a.id,a.code,a.name,a.account_type,a.normal_balance
+            ORDER BY a.code
+            "#,
+        )
+        .bind(company_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(pool)
+        .await?;
+
+        let pnl = sqlx::query_as::<_, PnlRowView>(
+            r#"
+            SELECT a.code, a.name, a.account_type,
+              CASE WHEN a.normal_balance='debit'
+                   THEN COALESCE(SUM(jl.debit),0)-COALESCE(SUM(jl.credit),0)
+                   ELSE COALESCE(SUM(jl.credit),0)-COALESCE(SUM(jl.debit),0)
+              END::numeric AS balance
+            FROM accounts a
+            LEFT JOIN journal_lines jl ON jl.account_id=a.id
+            LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id
+              AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
+              AND ($2::date IS NULL OR je.entry_date >= $2)
+              AND ($3::date IS NULL OR je.entry_date <= $3)
+            WHERE a.company_id=$1 AND a.deleted_at IS NULL AND a.account_type IN ('revenue','expense')
+            GROUP BY a.id,a.code,a.name,a.account_type,a.normal_balance
+            ORDER BY a.code
+            "#,
+        )
+        .bind(company_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(pool)
+        .await?;
+        for r in pnl {
+            if r.account_type == "revenue" { revenue.push(r); } else { expense.push(r); }
+        }
+
+        let as_of = to.unwrap_or_else(|| chrono::Utc::now().date_naive());
+        let bs = sqlx::query_as::<_, (String, Decimal)>(
+            r#"
+            SELECT a.account_type,
+              CASE WHEN a.normal_balance='debit'
+                   THEN COALESCE(SUM(jl.debit),0)-COALESCE(SUM(jl.credit),0)
+                   ELSE COALESCE(SUM(jl.credit),0)-COALESCE(SUM(jl.debit),0)
+              END::numeric AS balance
+            FROM accounts a
+            LEFT JOIN journal_lines jl ON jl.account_id=a.id
+            LEFT JOIN journal_entries je ON je.id=jl.journal_entry_id
+              AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
+              AND je.entry_date <= $2
+            WHERE a.company_id=$1 AND a.deleted_at IS NULL
+              AND a.account_type IN ('asset','liability','equity')
+            GROUP BY a.id,a.account_type,a.normal_balance
+            "#,
+        )
+        .bind(company_id)
+        .bind(as_of)
+        .fetch_all(pool)
+        .await?;
+        for (kind, balance) in bs {
+            match kind.as_str() {
+                "asset" => total_assets += balance,
+                "liability" => total_liabilities += balance,
+                "equity" => total_equity += balance,
+                _ => {}
+            }
+        }
+
+        let selected_account = query
+            .account_id
+            .filter(|id| account_options.iter().any(|a| a.id == *id))
+            .or_else(|| account_options.first().map(|a| a.id));
+        if let Some(account_id) = selected_account {
+            let normal_balance = account_options
+                .iter()
+                .find(|a| a.id == account_id)
+                .map(|a| a.normal_balance.as_str())
+                .unwrap_or("debit");
+            let sign = if normal_balance == "debit" { Decimal::ONE } else { Decimal::NEGATIVE_ONE };
+            let (open_debit, open_credit) = sqlx::query_as::<_, (Decimal, Decimal)>(
+                r#"
+                SELECT COALESCE(SUM(jl.debit),0)::numeric, COALESCE(SUM(jl.credit),0)::numeric
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id=jl.journal_entry_id
+                  AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
+                WHERE jl.account_id=$2 AND ($3::date IS NOT NULL AND je.entry_date < $3)
+                "#,
+            )
+            .bind(company_id)
+            .bind(account_id)
+            .bind(from)
+            .fetch_one(pool)
+            .await?;
+            gl_opening = (open_debit - open_credit) * sign;
+            gl_closing = gl_opening;
+
+            let rows = sqlx::query_as::<_, GlRawRow>(
+                r#"
+                SELECT je.entry_date, je.entry_no, jl.description, je.memo,
+                       jl.debit::numeric, jl.credit::numeric
+                FROM journal_lines jl
+                JOIN journal_entries je ON je.id=jl.journal_entry_id
+                  AND je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
+                WHERE jl.account_id=$2
+                  AND ($3::date IS NULL OR je.entry_date >= $3)
+                  AND ($4::date IS NULL OR je.entry_date <= $4)
+                ORDER BY je.entry_date, je.entry_no, jl.id
+                "#,
+            )
+            .bind(company_id)
+            .bind(account_id)
+            .bind(from)
+            .bind(to)
+            .fetch_all(pool)
+            .await?;
+            for r in rows {
+                gl_closing += (r.debit - r.credit) * sign;
+                gl_lines.push(GlLineView {
+                    entry_date: r.entry_date,
+                    entry_no: r.entry_no,
+                    description: r.description,
+                    memo: r.memo,
+                    debit: r.debit,
+                    credit: r.credit,
+                    balance: gl_closing,
+                });
+            }
+        }
+
+        cash_lines = sqlx::query_as::<_, CashFlowRowView>(
+            r#"
+            SELECT je.entry_date, je.entry_no,
+              CASE WHEN je.entry_type='cash_in' THEN 'in' ELSE 'out' END::text AS direction,
+              ca.code AS cash_account_code, pa.code AS counterpart_code,
+              pa.name AS counterpart_name, je.cash_amount::numeric AS amount
+            FROM journal_entries je
+            JOIN accounts ca ON ca.id=je.cash_account_id
+            JOIN accounts pa ON pa.id=je.counterpart_account_id
+            WHERE je.company_id=$1 AND je.status='posted' AND je.deleted_at IS NULL
+              AND je.entry_type IN ('cash_in','cash_out')
+              AND ($2::date IS NULL OR je.entry_date >= $2)
+              AND ($3::date IS NULL OR je.entry_date <= $3)
+            ORDER BY je.entry_date, je.entry_no
+            "#,
+        )
+        .bind(company_id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(pool)
+        .await?;
+        for line in &cash_lines {
+            if line.direction == "in" { total_inflow += line.amount; } else { total_outflow += line.amount; }
+        }
+    }
 
     let total_debit: Decimal = tb.iter().map(|r| r.debit).sum();
     let total_credit: Decimal = tb.iter().map(|r| r.credit).sum();
     let total_revenue: Decimal = revenue.iter().map(|r| r.balance).sum();
     let total_expense: Decimal = expense.iter().map(|r| r.balance).sum();
     let net_income = total_revenue - total_expense;
-
+    let net_cash_flow = total_inflow - total_outflow;
+    let csv_common = csv_query(from, to, None);
+    let csv_gl = csv_query(from, to, query.account_id);
     Ok(view! {
         <div class="page-heading">
             <div>
                 <p class="eyebrow">"Financial reports"</p>
                 <h1>"Reports"</h1>
-                <p class="subheading">"Trial balance and profit & loss from posted journals."</p>
+                <p class="subheading">"Trial balance, income statement, balance sheet, general ledger and cash flow from posted journals."</p>
             </div>
         </div>
 
         if company_id.is_some() {
+            if invalid_range {
+                <div class="notice">"Start date must be on or before end date. Filters were ignored."</div>
+            }
+            <section class="panel" style="margin-bottom:18px;">
+                <div class="filter-bar">
+                    <form method="GET" action="/reports" class="filter-bar" style="padding:0;border:0;background:none;">
+                        <label>"From"<input type="date" name="from" value=(from.map(|d| d.to_string()).unwrap_or_default())></label>
+                        <label>"To"<input type="date" name="to" value=(to.map(|d| d.to_string()).unwrap_or_default())></label>
+                        <button class="button" type="submit">"Apply filter"</button>
+                        <a class="button button-secondary" href="/reports">"Clear"</a>
+                    </form>
+                    <div class="report-links">
+                        <a class="csv-link" href=(format!("/v1/reports/trial-balance{}", csv_common))>"CSV: Trial Balance"</a>
+                        <a class="csv-link" href=(format!("/v1/reports/income-statement{}", csv_common))>"CSV: Income Statement"</a>
+                        <a class="csv-link" href=(format!("/v1/reports/balance-sheet{}", csv_common))>"CSV: Balance Sheet"</a>
+                        <a class="csv-link" href=(format!("/v1/reports/general-ledger{}", csv_gl))>"CSV: General Ledger"</a>
+                        <a class="csv-link" href=(format!("/v1/reports/cash-flow{}", csv_common))>"CSV: Cash Flow"</a>
+                    </div>
+                </div>
+            </section>
+
             <section class="stats-grid">
                 <article class="stat-card">
                     <div><p class="stat-label">"Total revenue"</p><strong class="stat-value">(total_revenue.to_string())</strong></div>
@@ -1239,6 +1567,14 @@ async fn reports_page(cx: &Cx) -> Result<impl View> {
                 <article class="stat-card">
                     <div><p class="stat-label">"Net income"</p><strong class="stat-value">(net_income.to_string())</strong>
                     <span class="stat-note">"Revenue - Expense"</span></div>
+                </article>
+                <article class="stat-card">
+                    <div><p class="stat-label">"Total assets"</p><strong class="stat-value">(total_assets.to_string())</strong>
+                    <span class="stat-note">"As of " (to.unwrap_or_else(|| chrono::Utc::now().date_naive()).to_string())</span></div>
+                </article>
+                <article class="stat-card">
+                    <div><p class="stat-label">"Net cash flow"</p><strong class="stat-value">(net_cash_flow.to_string())</strong>
+                    <span class="stat-note">"Cash in - Cash out"</span></div>
                 </article>
             </section>
 
@@ -1264,7 +1600,7 @@ async fn reports_page(cx: &Cx) -> Result<impl View> {
                 </div>
             </section>
 
-            <section class="panel">
+            <section class="panel" style="margin-bottom:18px;">
                 <div class="panel-heading"><div><p class="eyebrow">"Income statement"</p><h2 class="panel-title">"Revenue & expenses"</h2></div></div>
                 <div class="table-wrap">
                     <table>
@@ -1281,11 +1617,297 @@ async fn reports_page(cx: &Cx) -> Result<impl View> {
                     </table>
                 </div>
             </section>
+
+            <section class="panel" style="margin-bottom:18px;">
+                <div class="panel-heading"><div><p class="eyebrow">"Balance sheet"</p><h2 class="panel-title">"Assets, liabilities & equity"</h2></div></div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>"Section"</th><th>"Total"</th></tr></thead>
+                        <tbody>
+                            <tr><td class="primary-cell">"Assets"</td><td>(total_assets.to_string())</td></tr>
+                            <tr><td class="primary-cell">"Liabilities"</td><td>(total_liabilities.to_string())</td></tr>
+                            <tr><td class="primary-cell">"Equity"</td><td>(total_equity.to_string())</td></tr>
+                            <tr><td class="primary-cell">"Liabilities + Equity"</td><td>((total_liabilities + total_equity).to_string())</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="panel" style="margin-bottom:18px;">
+                <div class="panel-heading">
+                    <div><p class="eyebrow">"General ledger"</p><h2 class="panel-title">"Account detail with running balance"</h2></div>
+                </div>
+                <div class="filter-bar">
+                    <form method="GET" action="/reports" class="form-grid" style="display:flex;align-items:end;gap:12px;">
+                        if let Some(f) = from {
+                            <input type="hidden" name="from" value=(f.to_string())>
+                        }
+                        if let Some(t) = to {
+                            <input type="hidden" name="to" value=(t.to_string())>
+                        }
+                        <label>"Account"
+                            <select name="account_id">
+                                for a in &account_options {
+                                    if query.account_id == Some(a.id) {
+                                        <option value=(a.id.to_string()) selected="selected">(format!("{} — {}", a.code, a.name))</option>
+                                    } else {
+                                        <option value=(a.id.to_string())>(format!("{} — {}", a.code, a.name))</option>
+                                    }
+                                }
+                            </select>
+                        </label>
+                        <button class="button" type="submit">"View ledger"</button>
+                    </form>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>"Date"</th><th>"Entry no."</th><th>"Description"</th><th>"Debit"</th><th>"Credit"</th><th>"Balance"</th></tr></thead>
+                        <tbody>
+                            <tr><td class="primary-cell">"Opening"</td><td></td><td></td><td></td><td></td><td>(gl_opening.to_string())</td></tr>
+                            for line in &gl_lines {
+                                <tr>
+                                    <td>(line.entry_date.to_string())</td>
+                                    <td class="primary-cell">(line.entry_no.clone())</td>
+                                    <td>(line.description.clone().or_else(|| line.memo.clone()).unwrap_or_default())</td>
+                                    <td>(line.debit.to_string())</td>
+                                    <td>(line.credit.to_string())</td>
+                                    <td>(line.balance.to_string())</td>
+                                </tr>
+                            }
+                            <tr><td class="primary-cell">"Closing"</td><td></td><td></td><td></td><td></td><td>(gl_closing.to_string())</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="panel">
+                <div class="panel-heading"><div><p class="eyebrow">"Cash flow"</p><h2 class="panel-title">"Cash receipts and payments"</h2></div></div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>"Date"</th><th>"Entry no."</th><th>"Direction"</th><th>"Cash account"</th><th>"Counterpart"</th><th>"Amount"</th></tr></thead>
+                        <tbody>
+                            for line in &cash_lines {
+                                <tr>
+                                    <td>(line.entry_date.to_string())</td>
+                                    <td class="primary-cell">(line.entry_no.clone())</td>
+                                    <td><span class=(if line.direction == "in" { "cash-direction cash-in" } else { "cash-direction cash-out" })>(line.direction.clone())</span></td>
+                                    <td>(line.cash_account_code.clone())</td>
+                                    <td>(format!("{} {}", line.counterpart_code, line.counterpart_name))</td>
+                                    <td class="amount">(line.amount.to_string())</td>
+                                </tr>
+                            }
+                            <tr><td class="primary-cell">"Total inflow"</td><td></td><td></td><td></td><td></td><td>(total_inflow.to_string())</td></tr>
+                            <tr><td class="primary-cell">"Total outflow"</td><td></td><td></td><td></td><td></td><td>(total_outflow.to_string())</td></tr>
+                            <tr><td class="primary-cell">"Net cash flow"</td><td></td><td></td><td></td><td></td><td>(net_cash_flow.to_string())</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
         } else {
             <section class="panel empty-state"><strong>"Select a company workspace"</strong><p><a class="button" href="/login">"Sign in"</a></p></section>
         }
     })
 }
+
+#[derive(FromRow)]
+struct PeriodView {
+    id: Uuid,
+    name: String,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+    status: String,
+    closed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Deserialize)]
+struct PeriodCreateForm {
+    name: String,
+    start_date: NaiveDate,
+    end_date: NaiveDate,
+}
+
+#[page("/periods")]
+async fn periods_page(cx: &Cx) -> Result<impl View> {
+    let pool = context::<PgPool>(cx);
+    let user = current_user(cx).await?;
+    let periods = match &user {
+        Some(user) => {
+            sqlx::query_as::<_, PeriodView>(
+                r#"
+                SELECT id, name, start_date, end_date, status, closed_at
+                FROM accounting_periods
+                WHERE company_id = $1
+                ORDER BY start_date DESC
+                "#,
+            )
+            .bind(user.company_id)
+            .fetch_all(pool)
+            .await?
+        }
+        None => Vec::new(),
+    };
+    let can_write = user.as_ref().map(|u| u.role != "viewer").unwrap_or(false);
+    let is_admin = user.as_ref().map(|u| u.role == "admin").unwrap_or(false);
+
+    Ok(view! {
+        <div class="page-heading">
+            <div>
+                <p class="eyebrow">"Close book"</p>
+                <h1>"Accounting Periods"</h1>
+                <p class="subheading">"Organize your books into periods and lock completed ones against changes."</p>
+            </div>
+        </div>
+
+        if user.is_some() {
+            <section class="panel" style="margin-bottom:18px;">
+                <div class="panel-heading">
+                    <div><p class="eyebrow">"Periods"</p><h2 class="panel-title">"Fiscal calendar"</h2></div>
+                </div>
+                if periods.is_empty() {
+                    <div class="empty-state">
+                        <strong>"No periods yet"</strong>
+                        "Create a period to start tracking and closing your books."
+                    </div>
+                } else {
+                    <div class="table-wrap">
+                        <table>
+                            <thead><tr><th>"Name"</th><th>"Start"</th><th>"End"</th><th>"Status"</th><th>"Closed at"</th><th>"Actions"</th></tr></thead>
+                            <tbody>
+                                for period in &periods {
+                                    <tr>
+                                        <td class="primary-cell">(period.name.clone())</td>
+                                        <td>(period.start_date.to_string())</td>
+                                        <td>(period.end_date.to_string())</td>
+                                        <td><span class=(format!("status {}", period.status))>(period.status.clone())</span></td>
+                                        <td>(period.closed_at.map(|d| d.to_rfc3339()).unwrap_or_default())</td>
+                                        <td>
+                                            if period.status == "open" && is_admin {
+                                                <form method="POST" action=(href!(period_close))>
+                                                    <input type="hidden" name="id" value=(period.id.to_string())>
+                                                    <button class="button button-secondary danger-link" type="submit">"Close period"</button>
+                                                </form>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </section>
+
+            if can_write {
+                <section class="panel">
+                    <div class="panel-heading"><div><p class="eyebrow">"Setup"</p><h2 class="panel-title">"Create an accounting period"</h2></div></div>
+                    <form method="POST" action=(href!(period_create)) class="form-grid" style="padding:20px 22px;">
+                        <label>"Name"<input name="name" required="true" placeholder="e.g. 2026 Q1"></label>
+                        <label>"Start date"<input type="date" name="start_date" required="true"></label>
+                        <label>"End date"<input type="date" name="end_date" required="true"></label>
+                        <button class="button" type="submit">"Create period"</button>
+                    </form>
+                </section>
+            }
+        } else {
+            <section class="panel empty-state"><strong>"Select a company workspace"</strong><p><a class="button" href="/login">"Sign in"</a></p></section>
+        }
+    })
+}
+
+#[route(POST "/periods/create")]
+async fn period_create(cx: &Cx, Form(form): Form<PeriodCreateForm>) -> Result<SeeOther> {
+    let Some(user) = current_user(cx).await? else {
+        return Ok(see_other(href!(login).resolve(cx)));
+    };
+    if user.role == "viewer" { bail!("Read-only users cannot perform this action"); }
+    if form.name.trim().is_empty() { bail!("Period name is required"); }
+    if form.start_date > form.end_date { bail!("Start date must be before end date"); }
+    let pool = context::<PgPool>(cx);
+    sqlx::query(
+        r#"
+        INSERT INTO accounting_periods (company_id, name, start_date, end_date, status)
+        VALUES ($1, $2, $3, $4, 'open')
+        "#,
+    )
+    .bind(user.company_id)
+    .bind(form.name.trim())
+    .bind(form.start_date)
+    .bind(form.end_date)
+    .execute(pool)
+    .await?;
+    audit_record(
+        pool,
+        &user,
+        "create",
+        "accounting_period",
+        None,
+        serde_json::json!({ "name": form.name.trim(), "start_date": form.start_date, "end_date": form.end_date }),
+    )
+    .await;
+    Ok(see_other(href!(periods_page).resolve(cx)))
+}
+
+#[route(POST "/periods/close")]
+async fn period_close(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
+    let Some(user) = current_user(cx).await? else {
+        return Ok(see_other(href!(login).resolve(cx)));
+    };
+    if user.role != "admin" { bail!("Only admins can close accounting periods"); }
+    let pool = context::<PgPool>(cx);
+    let mut tx = pool.begin().await?;
+    let period = sqlx::query_as::<_, PeriodView>(
+        r#"
+        SELECT id, name, start_date, end_date, status, closed_at
+        FROM accounting_periods
+        WHERE id = $1 AND company_id = $2 AND status = 'open'
+        FOR UPDATE
+        "#,
+    )
+    .bind(form.id)
+    .bind(user.company_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| topcoat::Error::msg("Period not found or already closed"))?;
+    let drafts: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)
+        FROM journal_entries
+        WHERE company_id = $1 AND status = 'draft' AND deleted_at IS NULL
+          AND entry_date BETWEEN $2 AND $3
+        "#,
+    )
+    .bind(user.company_id)
+    .bind(period.start_date)
+    .bind(period.end_date)
+    .fetch_one(&mut *tx)
+    .await?;
+    if drafts > 0 {
+        bail!("Cannot close period: draft journal entries still exist in this period. Post or delete them first.");
+    }
+    sqlx::query(
+        r#"
+        UPDATE accounting_periods
+        SET status = 'closed', closed_at = now(), closed_by = $3
+        WHERE id = $1 AND company_id = $2
+        "#,
+    )
+    .bind(form.id)
+    .bind(user.company_id)
+    .bind(user.id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    audit_record(
+        pool,
+        &user,
+        "close",
+        "accounting_period",
+        Some(form.id),
+        serde_json::json!({ "name": period.name }),
+    )
+    .await;
+    Ok(see_other(href!(periods_page).resolve(cx)))
+}
+
 #[route(POST "/journals/post")]
 async fn journal_post(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOther> {
     let Some(user) = current_user(cx).await? else {
@@ -1316,6 +1938,7 @@ async fn journal_post(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOthe
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    audit_record(pool, &user, "post", "journal_entry", Some(form.id), serde_json::json!({})).await;
     Ok(see_other(href!(journals).resolve(cx)))
 }
 
@@ -1340,6 +1963,7 @@ async fn journal_delete(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOt
     if result.rows_affected() == 0 {
         bail!("Only active draft entries in this company can be soft-deleted");
     }
+    audit_record(pool, &user, "delete", "journal_entry", Some(form.id), serde_json::json!({})).await;
     Ok(see_other(href!(journals).resolve(cx)))
 }
 
@@ -1415,6 +2039,15 @@ async fn journal_reverse(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeO
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    audit_record(
+        pool,
+        &user,
+        "reverse",
+        "journal_entry",
+        Some(reversal_id),
+        serde_json::json!({ "reversal_of": form.id }),
+    )
+    .await;
     Ok(see_other(href!(journals).resolve(cx)))
 }
 
@@ -1462,7 +2095,7 @@ async fn cash_flow_create(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<See
         "#,
     )
     .bind(company_id)
-    .bind(entry_no)
+    .bind(&entry_no)
     .bind(form.entry_date)
     .bind(form.memo.as_deref().map(str::trim))
     .bind(form.reference.as_deref().map(str::trim))
@@ -1476,6 +2109,15 @@ async fn cash_flow_create(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<See
 
     insert_cash_lines(&mut tx, entry_id, &form).await?;
     tx.commit().await?;
+    audit_record(
+        pool,
+        &user,
+        "create",
+        "cash_flow",
+        Some(entry_id),
+        serde_json::json!({ "entry_no": entry_no, "entry_type": form.direction, "amount": form.amount }),
+    )
+    .await;
     Ok(see_other(href!(cash_flows).resolve(cx)))
 }
 
@@ -1531,6 +2173,15 @@ async fn cash_flow_update(cx: &Cx, Form(form): Form<CashFlowForm>) -> Result<See
         .await?;
     insert_cash_lines(&mut tx, entry_id, &form).await?;
     tx.commit().await?;
+    audit_record(
+        pool,
+        &user,
+        "update",
+        "cash_flow",
+        Some(entry_id),
+        serde_json::json!({ "entry_type": form.direction, "amount": form.amount }),
+    )
+    .await;
     Ok(see_other(href!(cash_flows).resolve(cx)))
 }
 
@@ -1556,6 +2207,7 @@ async fn cash_flow_delete(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<See
     if result.rows_affected() == 0 {
         bail!("Only active draft cash transactions in this company can be deleted");
     }
+    audit_record(pool, &user, "delete", "cash_flow", Some(form.id), serde_json::json!({})).await;
     Ok(see_other(href!(cash_flows).resolve(cx)))
 }
 
@@ -1582,6 +2234,7 @@ async fn cash_flow_post(cx: &Cx, Form(form): Form<RecordIdForm>) -> Result<SeeOt
     if result.rows_affected() == 0 {
         bail!("Cash transaction not found in current company");
     }
+    audit_record(pool, &user, "post", "cash_flow", Some(form.id), serde_json::json!({})).await;
     Ok(see_other(href!(cash_flows).resolve(cx)))
 }
 
@@ -1752,6 +2405,17 @@ async fn login_submit(cx: &Cx, Form(form): Form<LoginForm>) -> Result<SeeOther> 
         .bind(user_id)
         .execute(pool)
         .await?;
+    audit_record_actor(
+        pool,
+        company_id,
+        Some(user_id),
+        &email,
+        "login",
+        "user",
+        Some(user_id),
+        serde_json::json!({}),
+    )
+    .await;
 
     let mut cookie = topcoat::cookie::Cookie::new(SESSION_COOKIE, token);
     cookie.set_http_only(true);
@@ -1762,7 +2426,6 @@ async fn login_submit(cx: &Cx, Form(form): Form<LoginForm>) -> Result<SeeOther> 
         cookie.set_secure(true);
     }
     topcoat::cookie::cookies(cx).add(cookie);
-    let _ = email;
 
     Ok(see_other(href!(dashboard).resolve(cx)))
 }
@@ -1772,10 +2435,33 @@ async fn logout(cx: &Cx) -> Result<SeeOther> {
     if let Some(token) = session_cookie(cx) {
         if let Some(hash) = decode_hash(&token) {
             let pool = context::<PgPool>(cx);
+            let actor: Option<(Uuid, Uuid, String)> = sqlx::query_as(
+                r#"
+                SELECT u.company_id, u.id, u.email
+                FROM sessions s JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = $1
+                "#,
+            )
+            .bind(hash.clone())
+            .fetch_optional(pool)
+            .await?;
             sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
                 .bind(hash)
                 .execute(pool)
                 .await?;
+            if let Some((company_id, actor_id, email)) = actor {
+                audit_record_actor(
+                    pool,
+                    company_id,
+                    Some(actor_id),
+                    &email,
+                    "logout",
+                    "session",
+                    None,
+                    serde_json::json!({}),
+                )
+                .await;
+            }
         }
     }
     let mut removal = topcoat::cookie::Cookie::new(SESSION_COOKIE, "");

@@ -265,6 +265,8 @@ async fn login(
         .execute(&st.db)
         .await?;
 
+    crate::audit::record_login(&st.db, company_id, id, &email).await;
+
     let mut cookie = Cookie::new(SESSION_COOKIE, token);
     cookie.set_http_only(true);
     cookie.set_same_site(cookie::SameSite::Lax);
@@ -283,6 +285,7 @@ async fn login(
 async fn logout(State(st): State<AppState>, cookies: Cookies) -> Result<StatusCode, AppError> {
     if let Some(cookie) = cookies.get(SESSION_COOKIE) {
         if let Some(hash) = decode_hash(cookie.value()) {
+            crate::audit::record_logout(&st.db, &hash).await;
             sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
                 .bind(hash)
                 .execute(&st.db)

@@ -1,10 +1,4 @@
-mod app;
-mod auth;
-mod db;
-mod error;
-mod routes;
-mod models;
-
+use accounting_be::{app, db};
 use dotenvy::dotenv;
 use tracing_subscriber::EnvFilter;
 
@@ -22,7 +16,11 @@ async fn main() -> anyhow::Result<()> {
     let frontend = accounting_topcoat_poc::router(pool.clone());
     let app = app::build_app(pool, frontend);
 
-    let addr = "0.0.0.0:3000";
+    let port = std::env::var("PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(3000);
+    let addr = format!("0.0.0.0:{port}");
     tracing::info!("listening on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

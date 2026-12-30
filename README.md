@@ -26,6 +26,7 @@ Accounting app dengan REST API dan web UI server-rendered:
    ```bash
    cargo run
    ```
+   Port dapat diubah lewat env `PORT` (default `3000`).
 4) Buka `http://localhost:3000`, login dengan `admin@local` / password seed.
 
 > Untuk lingkungan produksi, wajib set `APP_ENV=production` agar cookie
@@ -61,6 +62,25 @@ user, bukan dari body/query.
 | DELETE | `/v1/journals/:id` | Soft delete draft |
 | POST | `/v1/journals/:id/post` | Posting (validasi balance + akun) |
 | POST | `/v1/journals/:id/reverse` | Buat & posting reversal |
+| GET | `/v1/cash-flows?limit=&offset=&direction=&from=&to=` | Daftar kas masuk/keluar |
+| POST | `/v1/cash-flows` | Buat draft `{entry_date, direction, cash_account_id, counterpart_account_id, amount, entry_no?, memo?, reference?}` |
+| GET | `/v1/cash-flows/:id` | Detail kas + lines |
+| PUT | `/v1/cash-flows/:id` | Update draft kas |
+| DELETE | `/v1/cash-flows/:id` | Soft delete draft kas |
+| POST | `/v1/cash-flows/:id/post` | Posting kas |
+| GET | `/v1/audit-logs?limit=&offset=&action=&entity_type=&actor_id=&from=&to=` | Audit trail company (semua role, read-only) |
+| GET | `/v1/periods` | Daftar periode akuntansi company |
+| POST | `/v1/periods` | Buat periode `{name, start_date, end_date}` |
+| POST | `/v1/periods/:id/close` | Tutup periode (admin; tolak jika masih ada draft) |
+| GET | `/v1/reports/trial-balance?from=&to=` | Neraca saldo |
+| GET | `/v1/reports/balance-sheet?to=` | Neraca (as of `to`) |
+| GET | `/v1/reports/income-statement?from=&to=` | Laba rugi |
+| GET | `/v1/reports/general-ledger?account_id=&from=&to=` | Buku besar per akun + saldo berjalan |
+| GET | `/v1/reports/cash-flow?from=&to=` | Arus kas berbasis jurnal kas |
+
+Semua endpoint laporan mendukung `format=csv` (mis.
+`/v1/reports/trial-balance?format=csv`) untuk mengunduh CSV. Laporan hanya
+menghitung jurnal berstatus `posted` dalam company sesi.
 
 Contoh login + akses API:
 ```bash
@@ -76,6 +96,8 @@ curl -b cookies.txt http://localhost:3000/v1/accounts
 - `/accounts` — Chart of Accounts
 - `/journals` — Daftar journal entries
 - `/cash-flows` — Kas masuk/keluar double-entry
+- `/reports` — Laporan keuangan + filter tanggal + unduh CSV
+- `/periods` — Kelola periode akuntansi & tutup buku
 - `/login` — Login user (email + password)
 
 Nomor jurnal dapat diisi manual. Jika dikosongkan, sistem membuat nomor
@@ -91,6 +113,13 @@ berurutan yang aman untuk request bersamaan: `JV-YYYY-NNNN` untuk jurnal umum,
   aktif, dan akun milik company yang sama.
 - Constraint DB membatasi `account_type`, `normal_balance`, `role`, dan
   `status` ke nilai yang sah.
+- Periode akuntansi tidak boleh tumpang tindih; jurnal di periode `closed`
+  ditolak oleh trigger DB. Penutupan periode juga ditolak apabila masih ada
+  draft di rentang tanggal tersebut.
+- Audit log (`audit_logs`) mencatat login/logout dan seluruh mutasi dari API
+  maupun UI beserta actor, entity, dan detail tanpa password/hash/token.
+  Tabel bersifat append-only (trigger DB menolak UPDATE/DELETE langsung;
+  penghapusan company tetap dapat membersihkan log terkait lewat cascade).
 - Manajemen user hanya berlaku untuk company pada sesi admin. Pembuatan user
   menerima password awal untuk disampaikan secara aman di luar aplikasi;
   pengiriman email undangan belum tersedia.
@@ -101,5 +130,17 @@ berurutan yang aman untuk request bersamaan: `JV-YYYY-NNNN` untuk jurnal umum,
 - Admin dapat mengelola akun user company; perubahan password/role mencabut
   sesi user terdampak dan company tidak dapat kehilangan admin aktif terakhir.
 - `rust_decimal` dipakai untuk uang; DB memakai `NUMERIC(18,2)`.
+
+## Test
+```bash
+cargo test
+```
+Test domain berjalan tanpa database. Untuk test integrasi HTTP + PostgreSQL
+pada schema terisolasi:
+```bash
+RUN_DB_TESTS=1 \
+DATABASE_URL='postgres://postgres:@localhost:5432/postgres?options=-csearch_path=akutansi_test,public' \
+cargo test
+```
 
 Lihat `progress.md` untuk status dan `prd.md` untuk roadmap pengembangan.

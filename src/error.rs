@@ -54,12 +54,24 @@ impl IntoResponse for AppError {
                             Some("journal_entries_company_id_entry_no_key") => {
                                 "Nomor jurnal sudah terdaftar untuk perusahaan ini."
                             }
+                            Some("users_email_lower_unique") => {
+                                "Email sudah terdaftar."
+                            }
                             _ => "Data duplikat. Pastikan nilai unik.",
                         };
                         return (
                             StatusCode::BAD_REQUEST,
                             Json(ErrBody {
                                 error: message.to_string(),
+                            }),
+                        )
+                            .into_response();
+                    }
+                    if matches!(db_err.code().as_deref(), Some("23514" | "23503" | "22P02")) {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(ErrBody {
+                                error: format!("Invalid data: {}", db_err.message()),
                             }),
                         )
                             .into_response();

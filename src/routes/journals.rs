@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::{
     app::AppState,
+    audit,
     auth::AuthUser,
     error::AppError,
     models::journal::{CreateJournalLineReq, JournalEntry, JournalLine, UpdateJournalReq},
@@ -97,6 +98,20 @@ async fn create_journal(
     query_builder.build().execute(&mut *tx).await?;
 
     tx.commit().await?;
+    audit::record(
+        &st.db,
+        &user,
+        "create",
+        "journal_entry",
+        Some(entry.id),
+        serde_json::json!({
+            "entry_no": entry.entry_no,
+            "entry_date": entry.entry_date,
+            "entry_type": entry.entry_type,
+            "status": entry.status
+        }),
+    )
+    .await;
     Ok(Json(entry))
 }
 
@@ -212,6 +227,15 @@ async fn update_journal(
     query_builder.build().execute(&mut *tx).await?;
 
     tx.commit().await?;
+    audit::record(
+        &st.db,
+        &user,
+        "update",
+        "journal_entry",
+        Some(entry.id),
+        serde_json::json!({ "entry_no": entry.entry_no, "entry_date": entry.entry_date }),
+    )
+    .await;
     Ok(Json(entry))
 }
 
@@ -240,6 +264,15 @@ async fn delete_journal(
         ));
     }
 
+    audit::record(
+        &st.db,
+        &user,
+        "delete",
+        "journal_entry",
+        Some(id),
+        serde_json::json!({}),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "status": "deleted", "id": id })))
 }
 
@@ -266,6 +299,18 @@ async fn reverse_journal(
     .ok_or(AppError::BadRequest(
         "Only active posted entries in this company can be reversed".to_string(),
     ))?;
+
+    let reversal_exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM journal_entries WHERE reversal_of_id = $1 AND deleted_at IS NULL)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if reversal_exists {
+        return Err(AppError::BadRequest(
+            "This journal entry has already been reversed".to_string(),
+        ));
+    }
 
     let reversal_id = Uuid::new_v4();
     let entry_no = format!("REV-{}-{}", source.entry_no, &reversal_id.to_string()[..8]);
@@ -318,6 +363,15 @@ async fn reverse_journal(
     .await?;
 
     tx.commit().await?;
+    audit::record(
+        &st.db,
+        &user,
+        "reverse",
+        "journal_entry",
+        Some(reversal.id),
+        serde_json::json!({ "reversal_of": source.id, "entry_no": reversal.entry_no }),
+    )
+    .await;
     Ok(Json(reversal))
 }
 
@@ -345,6 +399,15 @@ async fn post_journal(
         .execute(&st.db)
         .await?;
 
+    audit::record(
+        &st.db,
+        &user,
+        "post",
+        "journal_entry",
+        Some(id),
+        serde_json::json!({}),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "status": "posted", "id": id })))
 }
 
