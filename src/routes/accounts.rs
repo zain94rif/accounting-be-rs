@@ -200,7 +200,15 @@ async fn delete_account(
         .execute(&st.db)
         .await?;
 
-    audit::record(&st.db, &user, "delete", "account", Some(id), serde_json::json!({})).await;
+    audit::record(
+        &st.db,
+        &user,
+        "delete",
+        "account",
+        Some(id),
+        serde_json::json!({}),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "status": "deleted", "id": id })))
 }
 

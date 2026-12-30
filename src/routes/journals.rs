@@ -435,7 +435,8 @@ fn validate_journal_lines(lines: &[CreateJournalLineReq]) -> Result<(), AppError
             || (line.debit == Decimal::ZERO && line.credit == Decimal::ZERO)
     }) {
         return Err(AppError::BadRequest(
-            "Each line must have either a positive debit or a positive credit, not both".to_string(),
+            "Each line must have either a positive debit or a positive credit, not both"
+                .to_string(),
         ));
     }
     let debit: Decimal = lines.iter().map(|l| l.debit).sum();

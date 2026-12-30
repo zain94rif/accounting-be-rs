@@ -98,7 +98,14 @@ curl -b cookies.txt http://localhost:3000/v1/accounts
 - `/cash-flows` — Kas masuk/keluar double-entry
 - `/reports` — Laporan keuangan + filter tanggal + unduh CSV
 - `/periods` — Kelola periode akuntansi & tutup buku
+- `/users` — Admin: undang user, ganti role, reset password
+- `/company` — Profil company (edit untuk admin)
+- `/audit-logs` — Riwayat aktivitas company, filterable dan read-only
 - `/login` — Login user (email + password)
+
+Undangan user di UI membuat akun dengan password awal yang ditetapkan admin;
+aplikasi belum mengirim email. Admin harus membagikan password melalui kanal
+aman yang terpisah.
 
 Nomor jurnal dapat diisi manual. Jika dikosongkan, sistem membuat nomor
 berurutan yang aman untuk request bersamaan: `JV-YYYY-NNNN` untuk jurnal umum,

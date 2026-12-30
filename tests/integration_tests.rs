@@ -12,11 +12,11 @@ use argon2::{
     Argon2,
 };
 use axum::{
-    body::{Body, to_bytes},
+    body::{to_bytes, Body},
     http::{Request, StatusCode},
     Router,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -65,10 +65,24 @@ async fn setup() -> Option<Fixture> {
     .unwrap();
 
     let cash_id = create_account(&pool, company_id, "1000", "Cash at Bank", "asset", "debit").await;
-    let revenue_id =
-        create_account(&pool, company_id, "4000", "Sales Revenue", "revenue", "credit").await;
-    let expense_id =
-        create_account(&pool, company_id, "5000", "Office Supplies", "expense", "debit").await;
+    let revenue_id = create_account(
+        &pool,
+        company_id,
+        "4000",
+        "Sales Revenue",
+        "revenue",
+        "credit",
+    )
+    .await;
+    let expense_id = create_account(
+        &pool,
+        company_id,
+        "5000",
+        "Office Supplies",
+        "expense",
+        "debit",
+    )
+    .await;
 
     let frontend = accounting_topcoat_poc::router(pool.clone());
     let app = app::build_app(pool.clone(), frontend);
@@ -312,7 +326,10 @@ async fn reports_json_and_csv_match_posted_journals() {
     assert_eq!(bs["total_assets"], json!(750.0));
 
     let (status, body) = fx
-        .get(&format!("/v1/reports/general-ledger?account_id={}", fx.cash_id))
+        .get(&format!(
+            "/v1/reports/general-ledger?account_id={}",
+            fx.cash_id
+        ))
         .await;
     assert_eq!(status, StatusCode::OK, "general ledger: {body}");
     let gl: Value = serde_json::from_str(&body).unwrap();
@@ -389,7 +406,11 @@ async fn period_close_checks_drafts_and_locks_journals() {
     let (status, body) = fx
         .post(&format!("/v1/periods/{period_id}/close"), json!({}))
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "expected draft guard: {body}");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "expected draft guard: {body}"
+    );
     assert!(body.contains("draft"));
 
     let (status, body) = fx
@@ -401,7 +422,10 @@ async fn period_close_checks_drafts_and_locks_journals() {
         .post(&format!("/v1/periods/{period_id}/close"), json!({}))
         .await;
     assert_eq!(status, StatusCode::OK, "close period: {body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["status"], "closed");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["status"],
+        "closed"
+    );
 
     let (status, body) = fx
         .post(
@@ -416,7 +440,11 @@ async fn period_close_checks_drafts_and_locks_journals() {
             }),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "closed period must reject: {body}");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "closed period must reject: {body}"
+    );
 
     fx.cleanup().await;
 }
@@ -453,7 +481,12 @@ async fn auth_isolation_and_role_checks() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let viewer_cookie = headers.get("set-cookie").unwrap().to_str().unwrap().to_string();
+    let viewer_cookie = headers
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
     let (status, body, _) = send_raw(
         &fx.app,
         "POST",
@@ -464,7 +497,11 @@ async fn auth_isolation_and_role_checks() {
         })),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "viewer must be read-only: {body}");
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "viewer must be read-only: {body}"
+    );
 
     // Another company's data is never returned for this session.
     let other_company = Uuid::new_v4();
@@ -473,8 +510,15 @@ async fn auth_isolation_and_role_checks() {
         .execute(&fx.pool)
         .await
         .unwrap();
-    let other_account =
-        create_account(&fx.pool, other_company, "9000", "Other Account", "asset", "debit").await;
+    let other_account = create_account(
+        &fx.pool,
+        other_company,
+        "9000",
+        "Other Account",
+        "asset",
+        "debit",
+    )
+    .await;
     let (status, body) = fx.get("/v1/accounts").await;
     assert_eq!(status, StatusCode::OK);
     assert!(!body.contains(&other_account.to_string()));
@@ -527,14 +571,19 @@ async fn cash_flow_api_crud_and_report_integration() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "update cash flow: {body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["cash_amount"], json!(450.0));
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["cash_amount"],
+        json!(450.0)
+    );
 
     let (status, body) = fx
         .post(&format!("/v1/cash-flows/{entry_id}/post"), json!({}))
         .await;
     assert_eq!(status, StatusCode::OK, "post cash flow: {body}");
 
-    let (status, body) = fx.get("/v1/reports/cash-flow?from=2026-08-01&to=2026-08-31").await;
+    let (status, body) = fx
+        .get("/v1/reports/cash-flow?from=2026-08-01&to=2026-08-31")
+        .await;
     assert_eq!(status, StatusCode::OK);
     let cf: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(cf["total_inflow"], json!(450.0));
@@ -542,7 +591,14 @@ async fn cash_flow_api_crud_and_report_integration() {
 
     let (status, body) = fx.get("/v1/cash-flows?direction=cash_out").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap().as_array().unwrap().len(), 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
 
     let (status, body) = fx
         .post(
@@ -556,7 +612,11 @@ async fn cash_flow_api_crud_and_report_integration() {
             }),
         )
         .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "same account must be rejected: {body}");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "same account must be rejected: {body}"
+    );
 
     let (status, body) = fx
         .post(
@@ -621,23 +681,28 @@ async fn audit_log_records_mutations_and_is_append_only() {
     let (status, body) = fx.get("/v1/audit-logs").await;
     assert_eq!(status, StatusCode::OK, "list audit logs: {body}");
     let logs: Vec<Value> = serde_json::from_str(&body).unwrap();
-    assert!(logs.iter().any(|row| row["action"] == "login" && row["entity_type"] == "user"));
     assert!(logs
         .iter()
-        .any(|row| row["action"] == "create" && row["entity_type"] == "account"
-            && row["entity_id"] == json!(account_id)
-            && row["details"]["code"] == json!("1200")
-            && row["details"]["password_hash"].is_null()));
+        .any(|row| row["action"] == "login" && row["entity_type"] == "user"));
+    assert!(logs.iter().any(|row| row["action"] == "create"
+        && row["entity_type"] == "account"
+        && row["entity_id"] == json!(account_id)
+        && row["details"]["code"] == json!("1200")
+        && row["details"]["password_hash"].is_null()));
     assert!(logs
         .iter()
         .any(|row| row["action"] == "create" && row["entity_type"] == "cash_flow"));
     assert!(logs
         .iter()
         .any(|row| row["action"] == "post" && row["entity_type"] == "cash_flow"));
-    assert!(logs.iter().all(|row| row["company_id"] == json!(fx.company_id)));
+    assert!(logs
+        .iter()
+        .all(|row| row["company_id"] == json!(fx.company_id)));
 
     // Filters & validation
-    let (status, body) = fx.get("/v1/audit-logs?action=post&entity_type=cash_flow").await;
+    let (status, body) = fx
+        .get("/v1/audit-logs?action=post&entity_type=cash_flow")
+        .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(serde_json::from_str::<Vec<Value>>(&body).unwrap().len(), 1);
     let (status, _) = fx.get("/v1/audit-logs?limit=999").await;

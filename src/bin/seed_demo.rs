@@ -38,8 +38,8 @@ async fn main() -> anyhow::Result<()> {
 
     sqlx::migrate!("./migrations").run(&pool).await?;
     seed(&pool).await?;
-    let password = std::env::var("APP_BOOTSTRAP_PASSWORD")
-        .unwrap_or_else(|_| "admin123".to_string());
+    let password =
+        std::env::var("APP_BOOTSTRAP_PASSWORD").unwrap_or_else(|_| "admin123".to_string());
     seed_demo_user(&pool, &password).await?;
 
     println!("Demo data is ready (company ID: {DEMO_COMPANY_ID})");

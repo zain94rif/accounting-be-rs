@@ -200,7 +200,12 @@ where
 }
 
 async fn authenticate(parts: &axum::http::request::Parts) -> Option<AuthUser> {
-    let token = parts.extensions.get::<Cookies>()?.get(SESSION_COOKIE)?.value().to_string();
+    let token = parts
+        .extensions
+        .get::<Cookies>()?
+        .get(SESSION_COOKIE)?
+        .value()
+        .to_string();
     let hash = decode_hash(&token)?;
     let pool = parts.extensions.get::<PgPool>()?.clone();
     sqlx::query_as::<_, AuthUser>(
@@ -278,7 +283,12 @@ async fn login(
     cookies.add(cookie);
 
     Ok(Json(LoginResponse {
-        user: UserInfo { id, company_id, email, role },
+        user: UserInfo {
+            id,
+            company_id,
+            email,
+            role,
+        },
     }))
 }
 

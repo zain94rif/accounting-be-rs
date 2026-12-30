@@ -15,13 +15,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
-use crate::{
-    app::AppState,
-    audit,
-    auth::AuthUser,
-    error::AppError,
-    models::journal::JournalLine,
-};
+use crate::{app::AppState, audit, auth::AuthUser, error::AppError, models::journal::JournalLine};
 
 #[derive(Debug, FromRow, Serialize)]
 pub struct CashFlowEntry {
@@ -64,7 +58,9 @@ pub fn router() -> Router<AppState> {
         .route("/", get(list_cash_flows).post(create_cash_flow))
         .route(
             "/{id}",
-            get(get_cash_flow).put(update_cash_flow).delete(delete_cash_flow),
+            get(get_cash_flow)
+                .put(update_cash_flow)
+                .delete(delete_cash_flow),
         )
         .route("/{id}/post", post(post_cash_flow))
 }
@@ -163,7 +159,11 @@ async fn create_cash_flow(
     {
         Some(entry_no) => entry_no.to_string(),
         None => {
-            let prefix = if req.direction == "cash_in" { "CI" } else { "CO" };
+            let prefix = if req.direction == "cash_in" {
+                "CI"
+            } else {
+                "CO"
+            };
             sqlx::query_scalar::<_, String>("SELECT next_journal_number($1, $2, $3)")
                 .bind(user.company_id)
                 .bind(req.entry_date)
@@ -226,7 +226,11 @@ async fn update_cash_flow(
 
     let mut tx = st.db.begin().await?;
     validate_cash_accounts(&mut tx, user.company_id, &req).await?;
-    let entry_no = req.entry_no.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let entry_no = req
+        .entry_no
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
 
     let entry = sqlx::query_as::<_, CashFlowEntry>(
         r#"
@@ -293,7 +297,15 @@ async fn delete_cash_flow(
             "Only active draft cash transactions in this company can be deleted".to_string(),
         ));
     }
-    audit::record(&st.db, &user, "delete", "cash_flow", Some(id), serde_json::json!({})).await;
+    audit::record(
+        &st.db,
+        &user,
+        "delete",
+        "cash_flow",
+        Some(id),
+        serde_json::json!({}),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "status": "deleted", "id": id })))
 }
 
@@ -325,7 +337,15 @@ async fn post_cash_flow(
         .execute(&st.db)
         .await?;
 
-    audit::record(&st.db, &user, "post", "cash_flow", Some(id), serde_json::json!({})).await;
+    audit::record(
+        &st.db,
+        &user,
+        "post",
+        "cash_flow",
+        Some(id),
+        serde_json::json!({}),
+    )
+    .await;
     Ok(Json(serde_json::json!({ "status": "posted", "id": id })))
 }
 
@@ -407,8 +427,18 @@ async fn replace_lines(
     );
     builder.push_values(
         [
-            (req.cash_account_id, "Cash movement", cash_debit, cash_credit),
-            (req.counterpart_account_id, "Counterpart", cp_debit, cp_credit),
+            (
+                req.cash_account_id,
+                "Cash movement",
+                cash_debit,
+                cash_credit,
+            ),
+            (
+                req.counterpart_account_id,
+                "Counterpart",
+                cp_debit,
+                cp_credit,
+            ),
         ],
         |mut row, (account_id, description, debit, credit)| {
             row.push_bind(entry_id)

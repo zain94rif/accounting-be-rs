@@ -1,4 +1,8 @@
-use axum::{extract::{Extension, Path, State}, routing::post, Json, Router};
+use axum::{
+    extract::{Extension, Path, State},
+    routing::post,
+    Json, Router,
+};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -57,7 +61,9 @@ async fn create_period(
         return Err(AppError::BadRequest("Period name is required".into()));
     }
     if req.start_date > req.end_date {
-        return Err(AppError::BadRequest("start_date must be <= end_date".into()));
+        return Err(AppError::BadRequest(
+            "start_date must be <= end_date".into(),
+        ));
     }
     let row = sqlx::query_as::<_, AccountingPeriod>(
         r#"

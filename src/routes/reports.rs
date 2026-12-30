@@ -1,6 +1,6 @@
 use axum::{
     extract::{Extension, Query, State},
-    http::{StatusCode, header},
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -25,7 +25,9 @@ impl ReportQuery {
         match self.format.as_deref() {
             None | Some("") | Some("json") => Ok(false),
             Some("csv") => Ok(true),
-            _ => Err(AppError::BadRequest("format must be 'json' or 'csv'".into())),
+            _ => Err(AppError::BadRequest(
+                "format must be 'json' or 'csv'".into(),
+            )),
         }
     }
 
@@ -331,7 +333,14 @@ async fn balance_sheet(
         .iter()
         .chain(liabilities.iter())
         .chain(equity.iter())
-        .map(|r| vec![r.account_type.clone(), r.code.clone(), r.name.clone(), r.balance.to_string()])
+        .map(|r| {
+            vec![
+                r.account_type.clone(),
+                r.code.clone(),
+                r.name.clone(),
+                r.balance.to_string(),
+            ]
+        })
         .collect::<Vec<_>>();
     Ok(report_response(
         "balance-sheet",
@@ -399,7 +408,14 @@ async fn income_statement(
     let csv_rows = revenues
         .iter()
         .chain(expenses.iter())
-        .map(|r| vec![r.account_type.clone(), r.code.clone(), r.name.clone(), r.balance.to_string()])
+        .map(|r| {
+            vec![
+                r.account_type.clone(),
+                r.code.clone(),
+                r.name.clone(),
+                r.balance.to_string(),
+            ]
+        })
         .collect::<Vec<_>>();
     Ok(report_response(
         "income-statement",
@@ -461,7 +477,17 @@ async fn general_ledger(
     let mut running = signed_amount(&account.normal_balance, opening_sums.0, opening_sums.1);
     let opening_balance = running;
 
-    let raw_lines = sqlx::query_as::<_, (NaiveDate, String, Option<String>, Option<String>, Decimal, Decimal)>(
+    let raw_lines = sqlx::query_as::<
+        _,
+        (
+            NaiveDate,
+            String,
+            Option<String>,
+            Option<String>,
+            Decimal,
+            Decimal,
+        ),
+    >(
         r#"
         SELECT je.entry_date, je.entry_no, je.memo, jl.description,
                jl.debit::numeric, jl.credit::numeric
@@ -506,7 +532,10 @@ async fn general_ledger(
             vec![
                 l.entry_date.to_string(),
                 l.entry_no.clone(),
-                l.description.clone().or_else(|| l.memo.clone()).unwrap_or_default(),
+                l.description
+                    .clone()
+                    .or_else(|| l.memo.clone())
+                    .unwrap_or_default(),
                 l.debit.to_string(),
                 l.credit.to_string(),
                 l.balance.to_string(),
@@ -516,7 +545,14 @@ async fn general_ledger(
     Ok(report_response(
         "general-ledger",
         csv,
-        &["date", "entry_no", "description", "debit", "credit", "balance"],
+        &[
+            "date",
+            "entry_no",
+            "description",
+            "debit",
+            "credit",
+            "balance",
+        ],
         &csv_rows,
         GeneralLedgerResponse {
             account,

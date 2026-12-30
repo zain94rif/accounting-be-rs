@@ -53,6 +53,9 @@ fn line_cannot_be_debit_and_credit_at_once() {
 #[test]
 fn reversal_swaps_debit_and_credit() {
     let original = [(d("250"), d("0")), (d("0"), d("250"))];
-    let reversed: Vec<(Decimal, Decimal)> = original.iter().map(|(debit, credit)| (*credit, *debit)).collect();
+    let reversed: Vec<(Decimal, Decimal)> = original
+        .iter()
+        .map(|(debit, credit)| (*credit, *debit))
+        .collect();
     assert!(balanced(&reversed));
 }
